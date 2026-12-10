@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Galaxy Colonizer</title>
+  </head>
+  <body data-view="planet">
+    <div id="stage"></div>
+    <div id="fade"></div>
+
+    <header class="bar top">
+      <nav class="crumbs">
+        <span class="game">Galaxy Colonizer</span>
+        <button id="crumb-planet" data-testid="crumb-planet" title="Back to orbit (Esc)"><span id="planet-name"></span></button>
+        <span class="sep">›</span>
+        <button id="crumb-city" data-testid="crumb-city" title="Fly down to the city (Enter)"><span id="city-name"></span></button>
+        <span class="view" data-testid="view-name" id="view-name">Orbit</span>
+      </nav>
+      <div class="time">
+        <span id="clock" data-testid="clock"></span>
+        <div class="speeds">
+          <button data-speed="0" data-testid="speed-0" title="Pause (Space)">❚❚</button>
+          <button data-speed="1" data-testid="speed-1" title="Normal speed (1)">▶</button>
+          <button data-speed="2" data-testid="speed-2" title="Fast (2)">▶▶</button>
+          <button data-speed="4" data-testid="speed-4" title="Fastest (3)">▶▶▶</button>
+        </div>
+      </div>
+    </header>
+
+    <aside class="bar stats" data-testid="stats">
+      <div><span>Population</span><b id="stat-population"></b></div>
+      <div><span>At work</span><b id="stat-working"></b></div>
+      <div><span>On the move</span><b id="stat-moving"></b></div>
+      <div><span>Buildings</span><b id="stat-buildings"></b></div>
+    </aside>
+
+    <button id="city-marker" data-testid="city-marker" hidden><i></i><span id="marker-name"></span></button>
+    <div id="tooltip" data-testid="tooltip" hidden></div>
+
+    <footer class="hint">
+      <span class="planet-only">Scroll to zoom · drag to turn the world · click the city to fly down</span>
+      <span class="city-only">Scroll to zoom · drag to pan · right-drag to turn · zoom all the way out (or Esc) for orbit</span>
+    </footer>
+
+    <script type="module">
+      import { start } from './src/ui/main.ts';
+      start();
+    </script>
+  </body>
+</html>

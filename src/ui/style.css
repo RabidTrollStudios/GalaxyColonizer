@@ -1,0 +1,215 @@
+:root {
+  --panel: rgba(10, 16, 30, 0.72);
+  --edge: rgba(140, 190, 255, 0.22);
+  --text: #e6eefc;
+  --dim: #8fa3c4;
+  --accent: #7fd1ff;
+  font-family: system-ui, 'Segoe UI', Roboto, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #02030a;
+  color: var(--text);
+}
+
+#stage canvas {
+  display: block;
+  touch-action: none;
+}
+
+#fade {
+  position: fixed;
+  inset: 0;
+  background: #02030a;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.bar {
+  position: fixed;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  backdrop-filter: blur(6px);
+}
+
+.top {
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 14px;
+}
+
+.crumbs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.crumbs .game {
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 13px;
+  color: var(--accent);
+  margin-right: 6px;
+}
+
+.crumbs button {
+  background: none;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.crumbs button:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.crumbs .sep {
+  color: var(--dim);
+}
+
+.crumbs .view {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--dim);
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.time {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.speeds {
+  display: flex;
+  gap: 4px;
+}
+
+.speeds button {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--edge);
+  color: var(--dim);
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.speeds button.on {
+  color: #02121e;
+  background: var(--accent);
+}
+
+.stats {
+  left: 12px;
+  bottom: 12px;
+  padding: 10px 14px;
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  gap: 18px;
+}
+
+.stats div {
+  display: flex;
+  flex-direction: column;
+}
+
+.stats span {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--dim);
+}
+
+.stats b {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hint {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  font-size: 12px;
+  color: var(--dim);
+  text-shadow: 0 1px 2px #000;
+}
+
+body[data-view='planet'] .city-only,
+body[data-view='city'] .planet-only {
+  display: none;
+}
+
+#city-marker {
+  position: fixed;
+  transform: translate(-7px, -7px);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  text-shadow: 0 1px 3px #000;
+  padding: 0;
+}
+
+#city-marker[hidden] {
+  display: none;
+}
+
+#city-marker i {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 10px var(--accent);
+  animation: pulse 2s ease-in-out infinite;
+}
+
+#city-marker span {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 2px 8px;
+}
+
+@keyframes pulse {
+  50% {
+    transform: scale(1.35);
+  }
+}
+
+#tooltip {
+  position: fixed;
+  pointer-events: none;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
