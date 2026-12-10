@@ -1,7 +1,10 @@
 import { generateCity, type City } from './city';
 import { chooseCitySite, generatePlanet, type CitySite, type Planet } from './planet';
-import { hash } from './rng';
+import { hash, Rng } from './rng';
 import { DAY_TICKS, Traffic } from './traffic';
+import { START_CREDITS } from './catalog';
+import { apply, type Command, type Logged } from './build';
+import { stepGrowth, vacate } from './growth';
 
 /** The world opens at 6:30 on day 1, just before the morning rush. */
 export const START_TICK = Math.floor((DAY_TICKS * 390) / 1440);
@@ -13,17 +16,36 @@ export interface World {
   site: CitySite;
   city: City;
   traffic: Traffic;
+  /** The world's own random stream (newcomers' habits and so on). */
+  rng: Rng;
+  credits: number;
+  /** Budget remainder in 1/24 credits, carried between hours. */
+  carry: number;
+  /** Every command that changed the world, with the tick it happened on. */
+  log: Logged[];
 }
 
 export function createWorld(seed: number): World {
   const planet = generatePlanet(seed);
   const site = chooseCitySite(planet);
   const city = generateCity(seed, site);
-  return { seed, tick: START_TICK, planet, site, city, traffic: new Traffic(city) };
+  return {
+    seed,
+    tick: START_TICK,
+    planet,
+    site,
+    city,
+    traffic: new Traffic(city),
+    rng: new Rng(hash(seed, 20)),
+    credits: START_CREDITS,
+    carry: 0,
+    log: [],
+  };
 }
 
 export function stepWorld(world: World): void {
   world.traffic.step(world.tick);
+  stepGrowth(world);
   world.tick++;
 }
 
@@ -32,10 +54,34 @@ export function advanceTo(world: World, tick: number): void {
   while (world.tick < tick) stepWorld(world);
 }
 
+/** Carries out a player command now. Returns false (and changes nothing) if it isn't allowed. */
+export function issue(world: World, cmd: Command): boolean {
+  const done = apply(world.city, world.credits, cmd);
+  if (!done) return false;
+  world.credits -= done.spent;
+  if (done.demolished) vacate(world, done.demolished);
+  world.log.push({ ...cmd, t: world.tick });
+  return true;
+}
+
+/** Rebuilds a world from its seed and command log, up to `tick`. */
+export function replay(seed: number, log: readonly Logged[], tick: number): World {
+  const world = createWorld(seed);
+  for (const entry of log) {
+    advanceTo(world, entry.t);
+    const { t: _t, ...cmd } = entry;
+    issue(world, cmd as Command);
+  }
+  advanceTo(world, tick);
+  return world;
+}
+
 /** A fingerprint of the whole simulation state, for determinism tests. */
 export function worldHash(world: World): number {
-  let h = hash(world.seed, world.tick);
+  let h = hash(world.seed, world.tick, world.credits, world.carry, world.city.version, world.city.citizens.length);
   for (const v of world.traffic.travellers) h = hash(h, v.citizen, v.pos, v.path[0], v.path[v.path.length - 1]);
   for (let i = 0; i < world.traffic.where.length; i += 1) h = hash(h, world.traffic.where[i]);
+  for (const b of world.city.buildings) h = hash(h, b.progress, b.gone ? 1 : 0, b.door);
+  for (const c of world.city.citizens) h = hash(h, c.job);
   return h;
 }

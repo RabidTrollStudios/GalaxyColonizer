@@ -33,14 +33,17 @@
       <div><span>At work</span><b id="stat-working"></b></div>
       <div><span>On the move</span><b id="stat-moving"></b></div>
       <div><span>Buildings</span><b id="stat-buildings"></b></div>
+      <div class="money"><span>Credits</span><b id="stat-credits" data-testid="credits"></b><em id="stat-net" data-testid="net"></em></div>
     </aside>
+
+    <section id="build-bar" class="bar city-only" data-testid="build-bar"></section>
 
     <button id="city-marker" data-testid="city-marker" hidden><i></i><span id="marker-name"></span></button>
     <div id="tooltip" data-testid="tooltip" hidden></div>
 
     <footer class="hint">
       <span class="planet-only">Scroll to zoom · drag to turn the world · click the city to fly down</span>
-      <span class="city-only">Scroll to zoom · drag to pan · right-drag to turn · zoom all the way out (or Esc) for orbit</span>
+      <span class="city-only">Scroll to zoom · drag or WASD to pan · right-drag to turn · R road · B bulldoze · Esc cancels, then orbit</span>
     </footer>
 
     <script type="module">

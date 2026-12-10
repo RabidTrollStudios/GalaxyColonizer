@@ -144,6 +144,8 @@ export class PlanetView {
   lon: number;
   alt = 2.4;
   private materials: THREE.ShaderMaterial[] = [];
+  private cityMat!: THREE.ShaderMaterial;
+  private renderer!: THREE.WebGLRenderer;
   private clouds: THREE.Mesh;
   private cloudMat: THREE.MeshLambertMaterial;
   private sun = new THREE.DirectionalLight(0xffffff, 2.2);
@@ -184,6 +186,8 @@ export class PlanetView {
     cityMesh.renderOrder = 2;
     this.scene.add(cityMesh);
     this.materials.push(cityMesh.material as THREE.ShaderMaterial);
+    this.cityMat = cityMesh.material as THREE.ShaderMaterial;
+    this.renderer = renderer;
 
     const lonSpan = CITY_DEG / Math.cos(this.cityLat * DEG);
     this.cityCorners = [
@@ -247,6 +251,15 @@ export class PlanetView {
     this.scene.add(this.sun);
     this.scene.add(new THREE.AmbientLight(0x223344, 0.15));
     this.scene.background = new THREE.Color(0x02030a);
+  }
+
+  /** New pictures of the city from above, by day and by night, after it has changed. */
+  setCityPictures(day: HTMLCanvasElement, night: HTMLCanvasElement): void {
+    for (const [name, img] of [['dayMap', day], ['nightMap', night]] as const) {
+      const old = this.cityMat.uniforms[name].value as THREE.Texture;
+      this.cityMat.uniforms[name].value = texture(img, this.renderer);
+      old.dispose();
+    }
   }
 
   resize(width: number, height: number): void {

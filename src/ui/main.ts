@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { advanceTo, createWorld, stepWorld, worldHash, type World } from '../sim/world';
+import { advanceTo, createWorld, issue, stepWorld, worldHash, type World } from '../sim/world';
+import { checkBuild, type Command } from '../sim/build';
+import type { BuildingKind } from '../sim/catalog';
+import { budget } from '../sim/growth';
+import { BuildTools, renderBuildBar, toolTestId, type Tool } from './tools';
+import { paintCityLights } from './art';
 import { DAY_TICKS, TICKS_PER_SECOND, dayOf } from '../sim/traffic';
 import { CityView, describeBuilding } from './cityView';
 import { landColourAt } from './art';
@@ -9,6 +14,18 @@ import './style.css';
 
 type View = 'planet' | 'city';
 const SPEEDS = [0, 1, 2, 4] as const;
+
+/** Keys that slide the city camera (screen pixels per press). */
+const PAN_KEYS: Record<string, [number, number]> = {
+  ArrowLeft: [1, 0],
+  ArrowRight: [-1, 0],
+  ArrowUp: [0, 1],
+  ArrowDown: [0, -1],
+  a: [1, 0],
+  d: [-1, 0],
+  w: [0, 1],
+  s: [0, -1],
+};
 
 function param(name: string): string | null {
   return new URLSearchParams(location.search).get(name);
@@ -35,6 +52,26 @@ export function start(): void {
   const land = landColourAt(world.planet, rowLatitude(world.site.y) / 100, colLongitude(world.site.x) / 100);
   const city = new CityView(world.city, renderer, land);
   const planet = new PlanetView(world, renderer, city.snapshot(renderer));
+  let pictured = world.city.version;
+
+  /** Orbit shows the city as it was last seen; repaint it if anything was built since. */
+  function refreshOrbitPicture(): void {
+    if (pictured === world.city.version) return;
+    pictured = world.city.version;
+    city.sync(world.tick);
+    planet.setCityPictures(city.snapshot(renderer), paintCityLights(world.city, 16));
+  }
+
+  const tools = new BuildTools(world, city, () => {
+    const id = toolTestId(tools.tool);
+    for (const b of document.querySelectorAll<HTMLButtonElement>('#build-bar button')) b.classList.toggle('on', b.dataset.testid === id);
+    document.body.dataset.tool = tools.tool ? (tools.tool.kind === 'build' ? tools.tool.building : tools.tool.kind) : '';
+    if (!tools.tool) el('tooltip').hidden = true;
+  });
+  renderBuildBar(el('build-bar'), (t: Tool) => {
+    const same = toolTestId(t) === toolTestId(tools.tool);
+    tools.setTool(same ? null : t);
+  });
 
   let view: View = 'planet';
   let speed: number = SPEEDS.includes(Number(param('speed') ?? 1) as 0) ? Number(param('speed') ?? 1) : 1;
@@ -46,8 +83,6 @@ export function start(): void {
   el('planet-name').textContent = world.planet.name;
   el('city-name').textContent = world.city.name;
   el('marker-name').textContent = world.city.name;
-  el('stat-buildings').textContent = String(world.city.buildings.length);
-  el('stat-population').textContent = world.city.citizens.length.toLocaleString('en-US');
 
   const fade = el('fade');
   function flash(): void {
@@ -72,6 +107,8 @@ export function start(): void {
   }
 
   function leaveCity(animate = true): void {
+    tools.setTool(null);
+    refreshOrbitPicture();
     planet.arriveFromCity();
     setView('planet', animate);
   }
@@ -118,11 +155,37 @@ export function start(): void {
   );
   let drag: { x: number; y: number; button: number; moved: boolean } | null = null;
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  const usingTool = (button: number) => view === 'city' && tools.tool !== null && button === 0;
+  const showHint = (e: MouseEvent) => {
+    const [x, y] = ndc(e);
+    const hint = tools.hover(x, y);
+    const tip = el('tooltip');
+    tip.hidden = !hint;
+    if (hint) {
+      tip.textContent = hint.text;
+      tip.dataset.state = hint.state;
+      tip.style.left = `${e.clientX + 14}px`;
+      tip.style.top = `${e.clientY + 14}px`;
+    }
+  };
   canvas.addEventListener('pointerdown', (e) => {
     drag = { x: e.clientX, y: e.clientY, button: e.shiftKey ? 2 : e.button, moved: false };
     canvas.setPointerCapture(e.pointerId);
+    if (usingTool(drag.button)) {
+      const [x, y] = ndc(e);
+      tools.press(x, y);
+      showHint(e);
+    }
   });
   canvas.addEventListener('pointerup', (e) => {
+    if (drag && usingTool(drag.button)) {
+      const [x, y] = ndc(e);
+      // A road is drawn by dragging; buildings and the bulldozer act on a click.
+      if (tools.tool?.kind === 'road' || !drag.moved) tools.release(x, y);
+      showHint(e);
+      drag = null;
+      return;
+    }
     if (drag && !drag.moved && view === 'planet') {
       // A click on the city itself flies down to it.
       const [x, y] = ndc(e);
@@ -141,8 +204,14 @@ export function start(): void {
       if (view === 'planet') {
         planet.drag(dx, dy);
         if (planet.wantsJump()) enterCity();
-      } else if (drag.button === 2 || drag.button === 1) city.rotate(dx, dy);
+      } else if (usingTool(drag.button)) {
+        if (tools.tool?.kind === 'road') showHint(e);
+      } else if (drag.button === 2) city.rotate(dx, dy);
       else city.pan(dx, dy);
+      return;
+    }
+    if (view === 'city' && tools.tool) {
+      showHint(e);
       return;
     }
     if (view === 'city') {
@@ -150,6 +219,7 @@ export function start(): void {
       const b = city.buildingAt(x, y);
       const tip = el('tooltip');
       hovered = b ? describeBuilding(b) : null;
+      tip.dataset.state = '';
       tip.hidden = !b;
       if (b) {
         tip.textContent = hovered;
@@ -163,7 +233,14 @@ export function start(): void {
     else if (e.key === '1') setSpeed(1);
     else if (e.key === '2') setSpeed(2);
     else if (e.key === '3') setSpeed(4);
-    else if (e.key === 'Escape' && view === 'city') leaveCity();
+    else if (e.key === 'Escape' && view === 'city') {
+      if (!tools.cancel()) leaveCity();
+    } else if ((e.key === 'r' || e.key === 'R') && view === 'city') tools.setTool(tools.tool?.kind === 'road' ? null : { kind: 'road' });
+    else if ((e.key === 'b' || e.key === 'B') && view === 'city') tools.setTool(tools.tool?.kind === 'clear' ? null : { kind: 'clear' });
+    else if (view === 'city' && PAN_KEYS[e.key]) {
+      const [px, py] = PAN_KEYS[e.key];
+      city.pan(px * 60, py * 60);
+    }
     else if (e.key === 'Enter' && view === 'planet') planet.flyToCity(performance.now());
   });
 
@@ -211,6 +288,7 @@ export function start(): void {
       renderer.render(planet.scene, planet.camera);
     } else {
       city.update(now);
+      city.sync(tickFloat);
       city.setTime(hour);
       city.updateMovers(world.traffic, acc, tickFloat);
       renderer.render(city.scene, city.camera);
@@ -219,8 +297,16 @@ export function start(): void {
     const minute = Math.floor(((tickFloat % DAY_TICKS) * 1440) / DAY_TICKS);
     el('clock').textContent = `Day ${dayOf(world.tick)} · ${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
     const c = world.traffic.census();
+    const money = budget(world);
+    el('stat-population').textContent = money.population.toLocaleString('en-US');
     el('stat-working').textContent = c.work.toLocaleString('en-US');
     el('stat-moving').textContent = c.travel.toLocaleString('en-US');
+    el('stat-buildings').textContent = world.city.buildings.filter((b) => !b.gone && b.progress === 0).length.toLocaleString('en-US');
+    el('stat-credits').textContent = world.credits.toLocaleString('en-US');
+    const net = el('stat-net');
+    net.textContent = `${money.net >= 0 ? '+' : '−'}${Math.abs(money.net).toLocaleString('en-US')}/day`;
+    net.dataset.sign = money.net >= 0 ? 'up' : 'down';
+    el('stat-credits').dataset.sign = world.credits >= 0 ? 'up' : 'down';
     requestAnimationFrame(frame);
   }
 
@@ -246,6 +332,13 @@ export function start(): void {
     leaveCity: () => leaveCity(false),
     hoverCity: (fill: number) => planet.hoverCity(fill),
     setSpeed,
+    credits: () => world.credits,
+    budget: () => budget(world),
+    issue: (cmd: Command) => issue(world, cmd),
+    canBuild: (kind: BuildingKind, x: number, y: number) => checkBuild(world.city, world.credits, kind, x, y).ok,
+    setTool: (t: Tool) => tools.setTool(t),
+    /** Screen position (CSS pixels) of a tile's centre in the city view. */
+    tileOnScreen: (x: number, y: number) => city.tileOnScreen(x, y),
   };
   document.body.dataset.ready = '1';
   requestAnimationFrame(frame);

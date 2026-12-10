@@ -1,4 +1,4 @@
-import { type City, Ground, roadPath } from './city';
+import { type City, Ground, isFinished, roadPath, type Citizen } from './city';
 import { hash } from './rng';
 
 // Citizens travel the streets: to work in the morning, home in the evening,
@@ -19,6 +19,8 @@ export enum Where {
   Work,
   Out,
   Travel,
+  /** Moved away from the city. */
+  Gone,
 }
 
 export type TripKind = 'commute' | 'home' | 'errand' | 'lunch' | 'truck';
@@ -71,25 +73,49 @@ export class Traffic {
   private backBucket: number[][] = [];
   /** One-off trips by absolute tick (returns from errands and lunch). */
   private later = new Map<number, Pending[]>();
-  private shops: number[];
-  private factories: number[];
-  private downtown: number[];
+  private shops: number[] = [];
+  private factories: number[] = [];
+  private downtown: number[] = [];
+  /** The city version the lists and cached paths belong to. */
+  private seen = -1;
 
   constructor(city: City) {
     this.city = city;
-    this.where = new Uint8Array(city.citizens.length).fill(Where.Home);
+    this.where = new Uint8Array(Math.max(16, city.citizens.length * 2)).fill(Where.Home);
     for (let t = 0; t < DAY_TICKS; t++) {
       this.goBucket.push([]);
       this.backBucket.push([]);
     }
-    for (const c of city.citizens) {
-      if (c.job < 0) continue;
-      this.goBucket[tickOfMinute(c.leave)].push(c.id);
-      this.backBucket[tickOfMinute(c.back)].push(c.id);
+    for (const c of city.citizens) this.schedule(c);
+    this.refresh();
+  }
+
+  /** Every citizen is in the day's timetable; whether they go depends on having a job that day. */
+  private schedule(c: Citizen): void {
+    this.goBucket[tickOfMinute(c.leave)].push(c.id);
+    this.backBucket[tickOfMinute(c.back)].push(c.id);
+  }
+
+  /** A newcomer, who starts at home. */
+  addCitizen(c: Citizen): void {
+    if (c.id >= this.where.length) {
+      const grown = new Uint8Array(this.where.length * 2).fill(Where.Home);
+      grown.set(this.where);
+      this.where = grown;
     }
-    this.shops = city.buildings.filter((b) => b.kind === 'shop').map((b) => b.id);
-    this.factories = city.buildings.filter((b) => b.kind === 'factory').map((b) => b.id);
-    this.downtown = city.buildings.filter((b) => b.kind === 'office').map((b) => b.id);
+    this.where[c.id] = Where.Home;
+    this.schedule(c);
+  }
+
+  /** After roads or buildings change: new destinations, and old routes may be gone. */
+  private refresh(): void {
+    if (this.seen === this.city.version) return;
+    this.seen = this.city.version;
+    this.paths.clear();
+    const of = (kind: string) => this.city.buildings.filter((b) => b.kind === kind && isFinished(b)).map((b) => b.id);
+    this.shops = of('shop');
+    this.factories = of('factory');
+    this.downtown = of('office');
   }
 
   path(from: number, to: number): number[] | null {
@@ -113,6 +139,7 @@ export class Traffic {
     stay = 0,
   ): boolean {
     const b = this.city.buildings;
+    if (b[fromBuilding].gone || b[toBuilding].gone) return false;
     const path = this.path(b[fromBuilding].door, b[toBuilding].door);
     if (!path) return false;
     const car = kind === 'truck' || path.length > WALK_MAX_TILES;
@@ -126,12 +153,15 @@ export class Traffic {
     const t = tick % DAY_TICKS;
     const minute = minuteOfDay(tick);
     const cits = this.city.citizens;
+    this.refresh();
 
     for (const id of this.goBucket[t]) {
-      if (this.where[id] === Where.Home) this.start(id, cits[id].home, cits[id].job, 'commute', Where.Work, hash(id, day));
+      const c = cits[id];
+      if (c.job >= 0 && this.where[id] === Where.Home) this.start(id, c.home, c.job, 'commute', Where.Work, hash(id, day));
     }
     for (const id of this.backBucket[t]) {
-      if (this.where[id] === Where.Work) this.start(id, cits[id].job, cits[id].home, 'home', Where.Home, hash(id, day, 1));
+      const c = cits[id];
+      if (c.job >= 0 && this.where[id] === Where.Work) this.start(id, c.job, c.home, 'home', Where.Home, hash(id, day, 1));
     }
 
     // Errands: whoever is home may pop out to a shop, a few at a time in the
@@ -171,7 +201,7 @@ export class Traffic {
     if (due) {
       this.later.delete(tick);
       for (const p of due) {
-        if (this.where[p.citizen] === Where.Out) {
+        if (this.where[p.citizen] === Where.Out && !cits[p.citizen].gone) {
           if (!this.start(p.citizen, p.from, p.to, p.kind, p.arrive, hash(p.citizen, day, 8))) this.where[p.citizen] = p.arrive;
         }
       }
@@ -183,10 +213,14 @@ export class Traffic {
     for (const v of this.travellers) {
       v.pos += v.speed;
       if (v.pos >= (v.path.length - 1) * STEP) {
-        if (v.citizen >= 0) this.where[v.citizen] = v.arrive;
-        if (v.then) this.queue(tick + v.stay, v.then);
-        // Back at work after their time to go home (a long lunch): straight home.
-        if (v.citizen >= 0 && v.arrive === Where.Work && minute >= cits[v.citizen].back) late.push(v.citizen);
+        const c = v.citizen >= 0 ? cits[v.citizen] : null;
+        if (c && !c.gone) {
+          // Arriving at a workplace they no longer have (it was demolished): home instead.
+          this.where[c.id] = v.arrive === Where.Work && c.job < 0 ? Where.Home : v.arrive;
+          if (v.then) this.queue(tick + v.stay, v.then);
+          // Back at work after their time to go home (a long lunch): straight home.
+          if (this.where[c.id] === Where.Work && minute >= c.back) late.push(c.id);
+        }
       } else {
         still.push(v);
       }
@@ -221,7 +255,9 @@ export class Traffic {
   /** How many citizens are at each kind of place right now. */
   census(): Record<'home' | 'work' | 'out' | 'travel', number> {
     const out = { home: 0, work: 0, out: 0, travel: 0 };
-    for (const w of this.where) {
+    for (let i = 0; i < this.city.citizens.length; i++) {
+      const w = this.where[i];
+      if (w === Where.Gone) continue;
       if (w === Where.Home) out.home++;
       else if (w === Where.Work) out.work++;
       else if (w === Where.Out) out.out++;

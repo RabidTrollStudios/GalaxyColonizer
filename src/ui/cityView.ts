@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CITY_SIZE, Ground, type Building, type BuildingKind, type City } from '../sim/city';
+import { CATALOG } from '../sim/catalog';
 import { hash } from '../sim/rng';
 import { STEP, type Traffic } from '../sim/traffic';
 import { KIND_COLOUR, paintCityGround } from './art';
@@ -10,6 +11,13 @@ const FOV = 40;
 const HALF = CITY_SIZE / 2;
 export const FLOOR_H = 0.34;
 const MAX_MOVERS = 3000;
+const MAX_BUILDINGS = 4000;
+const MAX_SITES = 256;
+const MAX_GHOST_TILES = 256;
+const SITE_COLOUR = 0xb3ada4;
+
+export type GhostState = 'ok' | 'money' | 'bad';
+const GHOST_COLOUR: Record<GhostState, number> = { ok: 0x58d36b, money: 0xffb300, bad: 0xe5484d };
 const MIN_DIST = 3;
 const MIN_PITCH = 22;
 const MAX_PITCH = 89;
@@ -27,6 +35,8 @@ const WINDOW_STYLE: Record<BuildingKind, number> = {
   factory: 3,
   power: 3,
   waterworks: 3,
+  garden: 4,
+  park: 4,
 };
 
 const KIND_LABEL: Record<BuildingKind, string> = {
@@ -40,6 +50,8 @@ const KIND_LABEL: Record<BuildingKind, string> = {
   hall: 'City Hall',
   school: 'School',
   clinic: 'Clinic',
+  garden: 'Garden',
+  park: 'Park',
 };
 
 const CAR_COLOURS = [0xc0392b, 0x2e86c1, 0xf4d03f, 0xecf0f1, 0x2c3e50, 0x7f8c8d, 0x27ae60, 0xe67e22, 0x8e44ad, 0xbdc3c7];
@@ -90,9 +102,19 @@ export class CityView {
   private walkers: THREE.InstancedMesh;
   private headlights: THREE.Points;
   private taillights: THREE.Points;
-  private lamps: THREE.Points;
-  private smoke: THREE.InstancedMesh;
+  private lamps!: THREE.Points;
+  private smoke!: THREE.InstancedMesh;
   private chimneys: [number, number, number][] = [];
+  /** Things redrawn whenever the city changes: roofs, trees, lamps, chimneys. */
+  private dynamic = new THREE.Group();
+  private groundTex: THREE.CanvasTexture;
+  private land?: [number, number, number];
+  private drawnVersion = -1;
+  private sites: number[] = [];
+  private masts: THREE.InstancedMesh;
+  private jibs: THREE.InstancedMesh;
+  private ghostBox: THREE.Mesh;
+  private ghostTiles: THREE.InstancedMesh;
   private tilt: { start: number; ms: number } | null = null;
   private fitCache = new Map<string, number>();
 
@@ -101,7 +123,9 @@ export class CityView {
     this.scene.fog = new THREE.Fog(0x8ec5ff, 120, 400);
 
     // Ground: the city's tiles, with the edge rows stretched out to the horizon.
+    this.land = land;
     const tex = new THREE.CanvasTexture(paintCityGround(city, 16, 'ground', land));
+    this.groundTex = tex;
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
     tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
@@ -114,11 +138,36 @@ export class CityView {
     this.scene.add(ground);
 
     this.buildings = this.makeBuildings();
-    this.scene.add(this.buildings);
-    this.scene.add(this.makeRoofs());
-    this.scene.add(this.makeTrees());
-    this.lamps = this.makeLamps();
-    this.scene.add(this.lamps);
+    this.scene.add(this.buildings, this.dynamic);
+
+    // Cranes over construction sites: a mast, and a jib that swings.
+    const mastGeo = new THREE.BoxGeometry(0.08, 1, 0.08);
+    mastGeo.translate(0, 0.5, 0);
+    const jibGeo = new THREE.BoxGeometry(1.6, 0.06, 0.06);
+    jibGeo.translate(0.45, 0, 0);
+    const craneMat = new THREE.MeshLambertMaterial({ color: 0xf2b705 });
+    this.masts = new THREE.InstancedMesh(mastGeo, craneMat, MAX_SITES);
+    this.jibs = new THREE.InstancedMesh(jibGeo, craneMat, MAX_SITES);
+    for (const c of [this.masts, this.jibs]) {
+      c.count = 0;
+      c.frustumCulled = false;
+      c.castShadow = true;
+      c.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    }
+    this.scene.add(this.masts, this.jibs);
+
+    // Placement ghosts.
+    const ghostGeo = new THREE.BoxGeometry(1, 1, 1);
+    ghostGeo.translate(0, 0.5, 0);
+    this.ghostBox = new THREE.Mesh(ghostGeo, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.45, depthWrite: false }));
+    this.ghostBox.visible = false;
+    const tileGeo = new THREE.PlaneGeometry(0.94, 0.94);
+    tileGeo.rotateX(-Math.PI / 2);
+    tileGeo.translate(0, 0.03, 0);
+    this.ghostTiles = new THREE.InstancedMesh(tileGeo, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.55, depthWrite: false }), MAX_GHOST_TILES);
+    this.ghostTiles.count = 0;
+    this.ghostTiles.frustumCulled = false;
+    this.scene.add(this.ghostBox, this.ghostTiles);
 
     const carGeo = new THREE.BoxGeometry(1, 1, 1);
     carGeo.translate(0, 0.5, 0);
@@ -140,32 +189,7 @@ export class CityView {
     this.taillights = this.pointCloud(MAX_MOVERS, 0xff3020, 0.16);
     this.scene.add(this.headlights, this.taillights);
 
-    for (const b of city.buildings) {
-      if (b.kind === 'factory' || b.kind === 'power') {
-        this.chimneys.push([b.x + b.w * 0.75 - HALF, b.floors * FLOOR_H + 0.9, b.y + b.h * 0.3 - HALF]);
-      }
-    }
-    // Chimneys, and smoke puffs that rise, grow and drift (drawing only).
-    const stackGeo = new THREE.CylinderGeometry(0.09, 0.12, 1, 8);
-    stackGeo.translate(0, 0.5, 0);
-    const stacks = new THREE.InstancedMesh(stackGeo, new THREE.MeshLambertMaterial({ color: 0x7a6e66 }), Math.max(1, this.chimneys.length));
-    const sm = new THREE.Matrix4();
-    this.chimneys.forEach(([x, top, z], i) => {
-      const base = top - 0.9;
-      sm.compose(new THREE.Vector3(x, base, z), new THREE.Quaternion(), new THREE.Vector3(1, 0.9, 1));
-      stacks.setMatrixAt(i, sm);
-    });
-    stacks.count = this.chimneys.length;
-    stacks.castShadow = true;
-    this.scene.add(stacks);
-    this.smoke = new THREE.InstancedMesh(
-      new THREE.IcosahedronGeometry(1, 1),
-      new THREE.MeshLambertMaterial({ color: 0xd6d6d6, transparent: true, opacity: 0.32, depthWrite: false, flatShading: true }),
-      Math.max(1, this.chimneys.length * 5),
-    );
-    this.smoke.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.smoke.frustumCulled = false;
-    this.scene.add(this.smoke);
+    this.sync(0);
 
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
@@ -178,6 +202,173 @@ export class CityView {
     s.far = 200;
     this.sun.shadow.bias = -0.0005;
     this.scene.add(this.sun, this.sun.target, this.hemi);
+  }
+
+  /**
+   * Brings the drawing up to date with the city: everything after a change,
+   * and the rising construction sites every frame.
+   */
+  sync(tickFloat: number): void {
+    if (this.drawnVersion !== this.city.version) {
+      this.drawnVersion = this.city.version;
+      this.groundTex.image = paintCityGround(this.city, 16, 'ground', this.land);
+      this.groundTex.needsUpdate = true;
+      this.drawBuildings();
+      this.rebuild();
+    } else if (this.sites.length) {
+      this.drawBuildings();
+    }
+    this.drawCranes(tickFloat);
+  }
+
+  /** Roofs, trees, lamps and chimneys, made again from the city as it is now. */
+  private rebuild(): void {
+    for (const child of [...this.dynamic.children]) {
+      this.dynamic.remove(child);
+      child.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+      });
+    }
+    this.dynamic.add(this.makeRoofs(), this.makeTrees());
+    this.lamps = this.makeLamps();
+    this.dynamic.add(this.lamps);
+
+    this.chimneys = [];
+    for (const b of this.city.buildings) {
+      if ((b.kind === 'factory' || b.kind === 'power') && !b.gone && b.progress === 0) {
+        this.chimneys.push([b.x + b.w * 0.75 - HALF, b.floors * FLOOR_H + 0.9, b.y + b.h * 0.3 - HALF]);
+      }
+    }
+    // Chimneys, and smoke puffs that rise, grow and drift (drawing only).
+    const stackGeo = new THREE.CylinderGeometry(0.09, 0.12, 1, 8);
+    stackGeo.translate(0, 0.5, 0);
+    const stacks = new THREE.InstancedMesh(stackGeo, new THREE.MeshLambertMaterial({ color: 0x7a6e66 }), Math.max(1, this.chimneys.length));
+    const sm = new THREE.Matrix4();
+    this.chimneys.forEach(([x, top, z], i) => {
+      sm.compose(new THREE.Vector3(x, top - 0.9, z), new THREE.Quaternion(), new THREE.Vector3(1, 0.9, 1));
+      stacks.setMatrixAt(i, sm);
+    });
+    stacks.count = this.chimneys.length;
+    stacks.castShadow = true;
+    this.smoke = new THREE.InstancedMesh(
+      new THREE.IcosahedronGeometry(1, 1),
+      new THREE.MeshLambertMaterial({ color: 0xd6d6d6, transparent: true, opacity: 0.32, depthWrite: false, flatShading: true }),
+      Math.max(1, this.chimneys.length * 5),
+    );
+    this.smoke.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.smoke.frustumCulled = false;
+    this.smoke.count = 0;
+    this.dynamic.add(stacks, this.smoke);
+  }
+
+  /** Every building's box: finished ones full height, sites rising, the demolished and parks flat. */
+  private drawBuildings(): void {
+    const mesh = this.buildings;
+    const meta = (mesh.geometry.getAttribute('aMeta') as THREE.InstancedBufferAttribute).array as Float32Array;
+    const m = new THREE.Matrix4();
+    const col = new THREE.Color();
+    const none = new THREE.Quaternion();
+    this.sites = [];
+    const list = this.city.buildings;
+    const n = Math.min(list.length, MAX_BUILDINGS);
+    for (let i = 0; i < n; i++) {
+      const b = list[i];
+      const t = CATALOG[b.kind];
+      const full = b.floors * FLOOR_H + 0.08;
+      const inset = b.w > 1 ? 0.28 : 0.22;
+      let height = full;
+      if (b.gone || t.open) height = 0;
+      else if (b.progress > 0) {
+        this.sites.push(i);
+        height = Math.max(0.06, full * (1 - b.progress / t.buildTicks));
+      }
+      m.compose(
+        new THREE.Vector3(b.x + b.w / 2 - HALF, 0, b.y + b.h / 2 - HALF),
+        none,
+        new THREE.Vector3(height ? b.w - inset : 0, height, height ? b.h - inset : 0),
+      );
+      mesh.setMatrixAt(i, m);
+      if (b.progress > 0) col.setHex(SITE_COLOUR);
+      else col.setHex(KIND_COLOUR[b.kind]).multiplyScalar(0.88 + ((hash(this.city.seed, b.id, 1) % 100) / 100) * 0.24);
+      mesh.setColorAt(i, col);
+      meta[i * 4] = height;
+      meta[i * 4 + 1] = b.progress > 0 ? 5 : WINDOW_STYLE[b.kind];
+      meta[i * 4 + 2] = (hash(this.city.seed, b.id) % 1000) / 7;
+    }
+    mesh.count = n;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    (mesh.geometry.getAttribute('aMeta') as THREE.InstancedBufferAttribute).needsUpdate = true;
+  }
+
+  private drawCranes(tickFloat: number): void {
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const up = new THREE.Vector3(0, 1, 0);
+    let k = 0;
+    for (const id of this.sites) {
+      if (k >= MAX_SITES) break;
+      const b = this.city.buildings[id];
+      const top = b.floors * FLOOR_H + 0.9;
+      const x = b.x + 0.25 - HALF;
+      const z = b.y + 0.25 - HALF;
+      m.compose(new THREE.Vector3(x, 0, z), q.identity(), new THREE.Vector3(1, top, 1));
+      this.masts.setMatrixAt(k, m);
+      q.setFromAxisAngle(up, tickFloat * 0.02 + id);
+      m.compose(new THREE.Vector3(x, top, z), q, new THREE.Vector3(Math.max(0.6, b.w * 0.7), 1, 1));
+      this.jibs.setMatrixAt(k, m);
+      k++;
+    }
+    this.masts.count = this.jibs.count = k;
+    this.masts.instanceMatrix.needsUpdate = true;
+    this.jibs.instanceMatrix.needsUpdate = true;
+  }
+
+  /** A see-through box where a building would go. */
+  showGhostBuilding(x: number, y: number, kind: BuildingKind, state: GhostState): void {
+    const t = CATALOG[kind];
+    const height = t.open ? 0.12 : t.floors * FLOOR_H + 0.08;
+    this.ghostBox.position.set(x + t.size / 2 - HALF, 0, y + t.size / 2 - HALF);
+    this.ghostBox.scale.set(t.size - 0.1, height, t.size - 0.1);
+    (this.ghostBox.material as THREE.MeshBasicMaterial).color.setHex(GHOST_COLOUR[state]);
+    this.ghostBox.visible = true;
+    this.ghostTiles.count = 0;
+  }
+
+  /** Highlighted tiles: a road being drawn, or what the bulldozer would clear. */
+  showGhostTiles(tiles: readonly number[], state: GhostState): void {
+    const m = new THREE.Matrix4();
+    const n = Math.min(tiles.length, MAX_GHOST_TILES);
+    for (let i = 0; i < n; i++) {
+      const [x, z] = tileCentre(tiles[i]);
+      m.makeTranslation(x, 0, z);
+      this.ghostTiles.setMatrixAt(i, m);
+    }
+    this.ghostTiles.count = n;
+    this.ghostTiles.instanceMatrix.needsUpdate = true;
+    (this.ghostTiles.material as THREE.MeshBasicMaterial).color.setHex(GHOST_COLOUR[state]);
+    this.ghostBox.visible = false;
+  }
+
+  hideGhost(): void {
+    this.ghostBox.visible = false;
+    this.ghostTiles.count = 0;
+  }
+
+  /** Where a tile's centre is on screen, in CSS pixels. */
+  tileOnScreen(x: number, y: number): { x: number; y: number } {
+    const p = new THREE.Vector3(x - HALF + 0.5, 0, y - HALF + 0.5).project(this.camera);
+    return { x: ((p.x + 1) / 2) * this.width, y: ((1 - p.y) / 2) * this.height };
+  }
+
+  /** The tile under a screen point, or null off the city. */
+  tileAt(ndcX: number, ndcY: number): { x: number; y: number } | null {
+    const p = this.groundAt(ndcX, ndcY);
+    if (!p) return null;
+    const x = Math.floor(p.x + HALF);
+    const y = Math.floor(p.z + HALF);
+    return x >= 0 && y >= 0 && x < CITY_SIZE && y < CITY_SIZE ? { x, y } : null;
   }
 
   private pointCloud(n: number, colour: number, size: number, additive = true): THREE.Points {
@@ -204,8 +395,7 @@ export class CityView {
   private makeBuildings(): THREE.InstancedMesh {
     const geo = new THREE.BoxGeometry(1, 1, 1);
     geo.translate(0, 0.5, 0);
-    const list = this.city.buildings;
-    const meta = new Float32Array(list.length * 4);
+    const meta = new Float32Array(MAX_BUILDINGS * 4);
     const mat = new THREE.MeshLambertMaterial();
     const u = this.uniforms;
     mat.onBeforeCompile = (shader) => {
@@ -246,6 +436,7 @@ export class CityView {
           gcWin *= gcStyle == 1.0 ? step(0.08, gcWx) * step(gcWx, 0.92) : step(0.25, gcWx) * step(gcWx, 0.75);
           gcWin *= step(vGcWorld.y, vGcMeta.x - 0.06);
           if (gcStyle == 3.0) gcWin *= step(0.7, gcHash(vec3(floor(gcAlong / gcColW), 3.0, vGcMeta.z)));
+          if (gcStyle >= 4.0) gcWin = 0.0;
           float gcRoof = step(0.5, vGcNormal.y);
           diffuseColor.rgb *= 1.0 - gcRoof * 0.25;
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.22, 0.3), gcWin * 0.8);
@@ -258,26 +449,10 @@ export class CityView {
           totalEmissiveRadiance += vec3(1.0, 0.8, 0.48) * gcWin * gcLit * (0.08 + uNight * 0.95);`,
         );
     };
-    const mesh = new THREE.InstancedMesh(geo, mat, list.length);
-    const m = new THREE.Matrix4();
-    const col = new THREE.Color();
-    list.forEach((b, i) => {
-      const height = b.floors * FLOOR_H + 0.08;
-      const inset = b.w > 1 ? 0.28 : 0.22;
-      m.compose(
-        new THREE.Vector3(b.x + b.w / 2 - HALF, 0, b.y + b.h / 2 - HALF),
-        new THREE.Quaternion(),
-        new THREE.Vector3(b.w - inset, height, b.h - inset),
-      );
-      mesh.setMatrixAt(i, m);
-      col.setHex(KIND_COLOUR[b.kind]);
-      const shade = 0.88 + ((hash(this.city.seed, b.id, 1) % 100) / 100) * 0.24;
-      col.multiplyScalar(shade);
-      mesh.setColorAt(i, col);
-      meta[i * 4] = height;
-      meta[i * 4 + 1] = WINDOW_STYLE[b.kind];
-      meta[i * 4 + 2] = (hash(this.city.seed, b.id) % 1000) / 7;
-    });
+    const mesh = new THREE.InstancedMesh(geo, mat, MAX_BUILDINGS);
+    mesh.count = 0;
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.setColorAt(0, new THREE.Color());
     geo.setAttribute('aMeta', new THREE.InstancedBufferAttribute(meta, 4));
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -286,7 +461,7 @@ export class CityView {
 
   /** Pitched roofs on houses. */
   private makeRoofs(): THREE.InstancedMesh {
-    const houses = this.city.buildings.filter((b) => b.kind === 'house');
+    const houses = this.city.buildings.filter((b) => b.kind === 'house' && !b.gone && b.progress === 0);
     const geo = new THREE.ConeGeometry(0.62, 0.34, 4);
     geo.rotateY(Math.PI / 4);
     geo.translate(0, 0.17, 0);

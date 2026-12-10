@@ -12,7 +12,9 @@ export default defineConfig({
   reporter: [['list'], ['html', { open: 'never', outputFolder: 'test-results/report' }]],
   outputDir: 'test-results/artifacts',
   expect: {
-    toHaveScreenshot: { threshold: 0.02, maxDiffPixels: 60, animations: 'disabled', timeout: 20_000 },
+    // Software WebGL is slow: give screenshots time to settle.
+    timeout: 20_000,
+    toHaveScreenshot: { threshold: 0.02, maxDiffPixels: 60, animations: 'disabled' },
   },
   use: {
     baseURL: 'http://localhost:5176',

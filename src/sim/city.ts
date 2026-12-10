@@ -2,9 +2,12 @@ import { valueNoise } from './noise';
 import { hash, Rng } from './rng';
 import { makeCityName } from './names';
 import type { CitySite } from './planet';
+import { CATALOG, homesIn, jobsIn, type BuildingKind } from './catalog';
+
+export type { BuildingKind } from './catalog';
 
 // A city on a square grid of tiles: x runs east, y runs south. The starting
-// city is grown from the seed; later the player places every new building.
+// city is grown from the seed; from then on the player builds.
 
 export const CITY_SIZE = 64;
 
@@ -17,18 +20,6 @@ export enum Ground {
   Lot,
 }
 
-export type BuildingKind =
-  | 'house'
-  | 'apartments'
-  | 'shop'
-  | 'office'
-  | 'factory'
-  | 'power'
-  | 'waterworks'
-  | 'hall'
-  | 'school'
-  | 'clinic';
-
 export interface Building {
   id: number;
   kind: BuildingKind;
@@ -39,8 +30,13 @@ export interface Building {
   floors: number;
   /** Road tile index the building is entered from. */
   door: number;
+  /** Homes and jobs once finished. */
   residents: number;
   jobs: number;
+  /** Ticks of construction left; 0 once finished. */
+  progress: number;
+  /** Demolished buildings keep their id (ids index other tables) but are gone. */
+  gone: boolean;
 }
 
 export interface Citizen {
@@ -51,6 +47,8 @@ export interface Citizen {
   /** Minute of the day they set off to work, and back home. */
   leave: number;
   back: number;
+  /** Moved away (their home was demolished). */
+  gone: boolean;
 }
 
 export interface City {
@@ -62,11 +60,16 @@ export interface City {
   owner: Int16Array;
   buildings: Building[];
   citizens: Citizen[];
+  /** People living in, and working at, each building (by id). */
+  occupants: number[];
+  staff: number[];
   centre: number;
   radius: number;
+  /** Goes up on every change to roads or buildings, so views know to redraw. */
+  version: number;
 }
 
-const DIRS: ReadonlyArray<readonly [number, number]> = [
+export const DIRS: ReadonlyArray<readonly [number, number]> = [
   [0, -1],
   [1, 0],
   [0, 1],
@@ -81,19 +84,41 @@ export function inside(x: number, y: number): boolean {
   return x >= 0 && y >= 0 && x < CITY_SIZE && y < CITY_SIZE;
 }
 
-/** Jobs and residents per floor-tile, by kind. */
-const KIND: Record<BuildingKind, { residents: number; jobs: number }> = {
-  house: { residents: 2, jobs: 0 },
-  apartments: { residents: 1, jobs: 0 },
-  shop: { residents: 0, jobs: 2 },
-  office: { residents: 0, jobs: 1 },
-  factory: { residents: 0, jobs: 3 },
-  power: { residents: 0, jobs: 2 },
-  waterworks: { residents: 0, jobs: 2 },
-  hall: { residents: 0, jobs: 2 },
-  school: { residents: 0, jobs: 2 },
-  clinic: { residents: 0, jobs: 2 },
-};
+export function isFinished(b: Building): boolean {
+  return !b.gone && b.progress === 0;
+}
+
+/** Adds a building to the city's tables and marks its tiles. */
+export function addBuilding(city: City, kind: BuildingKind, x: number, y: number, floors: number, door: number, progress: number): Building {
+  const t = CATALOG[kind];
+  const id = city.buildings.length;
+  const b: Building = {
+    id,
+    kind,
+    x,
+    y,
+    w: t.size,
+    h: t.size,
+    floors,
+    door,
+    residents: homesIn(kind, floors),
+    jobs: jobsIn(kind, floors),
+    progress,
+    gone: false,
+  };
+  city.buildings.push(b);
+  city.occupants.push(0);
+  city.staff.push(0);
+  for (let dy = 0; dy < t.size; dy++) {
+    for (let dx = 0; dx < t.size; dx++) {
+      const i = tileIndex(x + dx, y + dy);
+      city.ground[i] = t.open ? Ground.Park : Ground.Lot;
+      city.owner[i] = id;
+    }
+  }
+  city.version++;
+  return b;
+}
 
 export function generateCity(seed: number, site: CitySite): City {
   const rng = new Rng(hash(seed, 10));
@@ -153,8 +178,22 @@ export function generateCity(seed: number, site: CitySite): City {
   }
   pruneDisconnected(ground, tileIndex(cx, cy));
 
+  const city: City = {
+    name,
+    seed,
+    size: CITY_SIZE,
+    ground,
+    owner,
+    buildings: [],
+    citizens: [],
+    occupants: [],
+    staff: [],
+    centre: tileIndex(cx, cy),
+    radius,
+    version: 0,
+  };
+
   // Buildings, from the centre outward.
-  const buildings: Building[] = [];
   const order: number[] = [];
   for (let i = 0; i < n; i++) order.push(i);
   const dist2 = (i: number) => {
@@ -167,12 +206,8 @@ export function generateCity(seed: number, site: CitySite): City {
   // The industrial quarter faces away from the sea (or a seeded direction).
   const dryDirs = [0, 1, 2, 3].filter((d) => !site.coast[d]);
   const industry = dryDirs.length ? dryDirs[rng.int(dryDirs.length)] : rng.int(4);
-  const [ix, iy] = DIRS[(industry + 2) % 4];
-  const [fx, fy] = [-ix, -iy]; // direction of industry from the centre
-  const isIndustrial = (x: number, y: number) => {
-    const along = (x - cx) * fx + (y - cy) * fy;
-    return along > radius / 2;
-  };
+  const [fx, fy] = DIRS[industry];
+  const isIndustrial = (x: number, y: number) => (x - cx) * fx + (y - cy) * fy > radius / 2;
 
   const specials: BuildingKind[] = ['hall', 'clinic', 'school', 'power', 'waterworks', 'school', 'clinic'];
   const zoneR2 = (f: number) => Math.floor(radius * radius * f * f);
@@ -182,8 +217,7 @@ export function generateCity(seed: number, site: CitySite): City {
     const y = Math.floor(i / CITY_SIZE);
     if (ground[i] !== Ground.Grass && ground[i] !== Ground.Sand) continue;
     if (!within(x, y, 1)) continue;
-    const door = roadBeside(ground, x, y);
-    if (door < 0) continue;
+    if (roadBeside(city, x, y, 1) < 0) continue;
     const d2 = dist2(i);
     const industrial = isIndustrial(x, y);
 
@@ -193,29 +227,22 @@ export function generateCity(seed: number, site: CitySite): City {
       if (k === 'power' || k === 'waterworks') return industrial;
       return d2 > zoneR2(0.35) && !industrial;
     });
-    if (special >= 0) {
-      kind = specials[special];
-      specials.splice(special, 1);
-    } else if (industrial) {
-      kind = rng.chance(1, 5) ? 'shop' : 'factory';
-    } else if (d2 <= zoneR2(0.3)) {
-      kind = rng.chance(3, 4) ? 'office' : 'shop';
-    } else if (d2 <= zoneR2(0.65)) {
-      kind = rng.chance(2, 3) ? 'apartments' : rng.chance(1, 2) ? 'shop' : 'office';
-    } else {
-      kind = rng.chance(4, 5) ? 'house' : 'shop';
-    }
+    if (special >= 0) kind = specials[special];
+    else if (industrial) kind = rng.chance(1, 5) ? 'shop' : 'factory';
+    else if (d2 <= zoneR2(0.3)) kind = rng.chance(3, 4) ? 'office' : 'shop';
+    else if (d2 <= zoneR2(0.65)) kind = rng.chance(2, 3) ? 'apartments' : rng.chance(1, 2) ? 'shop' : 'office';
+    else kind = rng.chance(4, 5) ? 'house' : 'shop';
 
-    const big = kind === 'factory' || kind === 'power' || kind === 'waterworks' || kind === 'hall' || kind === 'school';
-    const wide = big || ((kind === 'office' || kind === 'apartments') && rng.chance(1, 3));
-    const fit = fitLot(ground, x, y, wide ? 2 : 1);
-    if (!fit) continue;
-    const [lx, ly, size] = fit;
-    if (big && size < 2) {
-      // A big building that only fits small becomes a shop; its special waits.
-      if (specials.length < 7 && (kind !== 'factory')) specials.push(kind);
-      kind = 'shop';
+    let lot = fitLot(city, x, y, CATALOG[kind].size);
+    if (!lot) {
+      // A big building that doesn't fit becomes a small one of the same zone.
+      kind = d2 > zoneR2(0.65) && !industrial ? 'house' : 'shop';
+      lot = fitLot(city, x, y, 1);
+      if (!lot) continue;
+    } else if (special >= 0) {
+      specials.splice(special, 1);
     }
+    const [lx, ly] = lot;
 
     const centrality = Math.max(0, radius * radius - d2);
     let floors: number;
@@ -236,29 +263,8 @@ export function generateCity(seed: number, site: CitySite): City {
       default:
         floors = rng.range(1, 3);
     }
-
-    const id = buildings.length;
-    const area = size * size;
-    const stats = KIND[kind];
-    buildings.push({
-      id,
-      kind,
-      x: lx,
-      y: ly,
-      w: size,
-      h: size,
-      floors,
-      door,
-      residents: stats.residents * floors * area,
-      jobs: stats.jobs * floors * area,
-    });
-    for (let dy = 0; dy < size; dy++) {
-      for (let dx = 0; dx < size; dx++) {
-        const t = tileIndex(lx + dx, ly + dy);
-        ground[t] = Ground.Lot;
-        owner[t] = id;
-      }
-    }
+    const door = doorFor(city, lx, ly, CATALOG[kind].size);
+    addBuilding(city, kind, lx, ly, floors, door, 0);
   }
 
   // Land inside the city that no building reached becomes park.
@@ -266,47 +272,94 @@ export function generateCity(seed: number, site: CitySite): City {
     if (ground[i] === Ground.Grass && within(i % CITY_SIZE, Math.floor(i / CITY_SIZE), -1)) ground[i] = Ground.Park;
   }
 
-  const citizens = assignCitizens(rng, buildings);
-  return { name, seed, size: CITY_SIZE, ground, owner, buildings, citizens, centre: tileIndex(cx, cy), radius };
+  // Residents and their jobs.
+  const slots: number[] = [];
+  for (const b of city.buildings) for (let j = 0; j < b.jobs; j++) slots.push(b.id);
+  rng.shuffle(slots);
+  for (const b of city.buildings) {
+    for (let r = 0; r < b.residents; r++) {
+      const id = city.citizens.length;
+      const job = id < slots.length ? slots[id] : -1;
+      const c = newCitizen(rng, id, b.id, job);
+      city.citizens.push(c);
+      city.occupants[b.id]++;
+      if (job >= 0) city.staff[job]++;
+    }
+  }
+  city.version = 1;
+  return city;
 }
 
-function roadBeside(ground: Uint8Array, x: number, y: number): number {
-  for (const [dx, dy] of DIRS) {
-    const nx = x + dx;
-    const ny = y + dy;
-    if (inside(nx, ny) && ground[tileIndex(nx, ny)] === Ground.Road) return tileIndex(nx, ny);
+/** A citizen with their own daily rhythm: out between 6:00 and 9:30, back between 15:30 and 19:00. */
+export function newCitizen(rng: Rng, id: number, home: number, job: number): Citizen {
+  return { id, home, job, leave: 360 + rng.int(210), back: 930 + rng.int(210), gone: false };
+}
+
+/** First road tile next to (x, y) whose distance from the tile set is within `size`. */
+function roadBeside(city: City, x: number, y: number, size: number): number {
+  for (let dy = 0; dy < size; dy++) {
+    for (let dx = 0; dx < size; dx++) {
+      for (const [ox, oy] of DIRS) {
+        const nx = x + dx + ox;
+        const ny = y + dy + oy;
+        if (nx >= x && nx < x + size && ny >= y && ny < y + size) continue;
+        if (inside(nx, ny) && city.ground[tileIndex(nx, ny)] === Ground.Road) return tileIndex(nx, ny);
+      }
+    }
   }
   return -1;
 }
 
-function buildable(ground: Uint8Array, x: number, y: number): boolean {
-  if (!inside(x, y)) return false;
-  const g = ground[tileIndex(x, y)];
-  return g === Ground.Grass || g === Ground.Sand;
-}
-
-/** The largest square lot (up to `want`) containing (x, y) that is free. */
-function fitLot(ground: Uint8Array, x: number, y: number, want: number): [number, number, number] | null {
-  if (want >= 2) {
-    for (const [ox, oy] of [
-      [0, 0],
-      [-1, 0],
-      [0, -1],
-      [-1, -1],
-    ]) {
-      const lx = x + ox;
-      const ly = y + oy;
-      if (buildable(ground, lx, ly) && buildable(ground, lx + 1, ly) && buildable(ground, lx, ly + 1) && buildable(ground, lx + 1, ly + 1)) {
-        return [lx, ly, 2];
+/** The road tile a lot at (x, y) of `size` is entered from, or -1. */
+export function doorFor(city: City, x: number, y: number, size: number, ok?: (tile: number) => boolean): number {
+  for (let dy = 0; dy < size; dy++) {
+    for (let dx = 0; dx < size; dx++) {
+      for (const [ox, oy] of DIRS) {
+        const nx = x + dx + ox;
+        const ny = y + dy + oy;
+        if (nx >= x && nx < x + size && ny >= y && ny < y + size) continue;
+        if (!inside(nx, ny)) continue;
+        const t = tileIndex(nx, ny);
+        if (city.ground[t] === Ground.Road && (!ok || ok(t))) return t;
       }
     }
   }
-  return buildable(ground, x, y) ? [x, y, 1] : null;
+  return -1;
+}
+
+/** Open land a building can stand on. */
+export function buildableTile(city: City, x: number, y: number): boolean {
+  if (!inside(x, y)) return false;
+  const i = tileIndex(x, y);
+  if (city.owner[i] >= 0) return false;
+  const g = city.ground[i];
+  return g === Ground.Grass || g === Ground.Sand || g === Ground.Park;
+}
+
+/** A free lot of `size` containing (x, y), touching a road, or null. */
+function fitLot(city: City, x: number, y: number, size: number): [number, number] | null {
+  for (let oy = 0; oy > -size; oy--) {
+    for (let ox = 0; ox > -size; ox--) {
+      const lx = x + ox;
+      const ly = y + oy;
+      let free = true;
+      for (let dy = 0; dy < size && free; dy++) for (let dx = 0; dx < size && free; dx++) free = buildableTile(city, lx + dx, ly + dy) && city.ground[tileIndex(lx + dx, ly + dy)] !== Ground.Park;
+      if (free && doorFor(city, lx, ly, size) >= 0) return [lx, ly];
+    }
+  }
+  return null;
 }
 
 /** Removes road tiles that cannot be reached from the centre. */
 function pruneDisconnected(ground: Uint8Array, start: number): void {
+  const seen = reachableRoads(ground, start);
+  for (let i = 0; i < ground.length; i++) if (ground[i] === Ground.Road && !seen[i]) ground[i] = Ground.Grass;
+}
+
+/** Road tiles reachable from `start` (1 = reachable). */
+export function reachableRoads(ground: Uint8Array, start: number): Uint8Array {
   const seen = new Uint8Array(ground.length);
+  if (ground[start] !== Ground.Road) return seen;
   const queue = [start];
   seen[start] = 1;
   for (let q = 0; q < queue.length; q++) {
@@ -324,27 +377,12 @@ function pruneDisconnected(ground: Uint8Array, start: number): void {
       }
     }
   }
-  for (let i = 0; i < ground.length; i++) if (ground[i] === Ground.Road && !seen[i]) ground[i] = Ground.Grass;
-}
-
-function assignCitizens(rng: Rng, buildings: Building[]): Citizen[] {
-  const slots: number[] = [];
-  for (const b of buildings) for (let j = 0; j < b.jobs; j++) slots.push(b.id);
-  rng.shuffle(slots);
-  const citizens: Citizen[] = [];
-  for (const b of buildings) {
-    for (let r = 0; r < b.residents; r++) {
-      const id = citizens.length;
-      const job = id < slots.length ? slots[id] : -1;
-      // Most set off between 6:00 and 9:30 and head back between 15:30 and 19:00.
-      citizens.push({ id, home: b.id, job, leave: 360 + rng.int(210), back: 930 + rng.int(210) });
-    }
-  }
-  return citizens;
+  return seen;
 }
 
 /** Shortest road path between two road tiles (inclusive), or null. */
 export function roadPath(city: City, from: number, to: number): number[] | null {
+  if (city.ground[from] !== Ground.Road || city.ground[to] !== Ground.Road) return null;
   if (from === to) return [from];
   const prev = new Int32Array(city.ground.length).fill(-1);
   prev[from] = from;

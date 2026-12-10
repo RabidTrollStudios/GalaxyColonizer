@@ -236,6 +236,8 @@ export const KIND_COLOUR: Record<BuildingKind, number> = {
   hall: 0xe8e0d0,
   school: 0xd98c6c,
   clinic: 0xf0f0f0,
+  garden: 0x4f9a3c,
+  park: 0x4f9a3c,
 };
 
 const GROUND_COLOUR: Record<Ground, string> = {
