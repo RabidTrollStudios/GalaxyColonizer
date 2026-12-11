@@ -251,6 +251,7 @@ export const KIND_COLOUR: Record<BuildingKind, number> = {
   lifeworks: 0x9fd8e8,
   atmoworks: 0xa8d8a0,
   ftlworks: 0xd9a6d0,
+  telescope: 0xe9edf2,
 };
 
 const GROUND_COLOUR: Record<Ground, string> = {
@@ -406,5 +407,62 @@ export function paintCityLights(city: City, px = 16): HTMLCanvasElement {
       g.fillRect(b.x * px + ((h >>> 3) % (b.w * px)), b.y * px + ((h >>> 11) % (b.h * px)), px / 5, px / 5);
     }
   }
+  return c;
+}
+
+type Body = import('../sim/system').Body;
+
+/** A world's surface for the system view, equirectangular, from its kind and readings. */
+export function paintBody(b: Body, seed: number, width = 256): HTMLCanvasElement {
+  const height = width / 2;
+  const [c, g] = canvas(width, height);
+  const img = g.createImageData(width, height);
+  const s = seed * 7919 + b.id * 104729;
+  const wrap = 8;
+  for (let py = 0; py < height; py++) {
+    const v = (py + 0.5) / height;
+    const lat = Math.abs(v - 0.5) * 2;
+    for (let px = 0; px < width; px++) {
+      const u = (px + 0.5) / width;
+      const n = softFractal(s, u * wrap, v * wrap * 0.5, 5, wrap);
+      let col: RGB;
+      switch (b.kind) {
+        case 'gas':
+        case 'icegiant': {
+          const turb = softFractal(s + 3, u * 6, v * 24, 4, 6) - 0.5;
+          const band = Math.sin((v + turb * 0.08) * Math.PI * (b.id % 3 === 0 ? 14 : 10) + (b.id % 5));
+          col = b.kind === 'gas' ? mix([206, 164, 112], [242, 226, 196], band * 0.5 + 0.5) : mix([92, 162, 196], [168, 214, 232], band * 0.5 + 0.5);
+          if (b.kind === 'gas') col = mix(col, [176, 98, 58], Math.max(0, turb * 2.5));
+          break;
+        }
+        case 'ocean': {
+          const land = n > 0.55 - (b.water - 50) / 200;
+          col = land ? mix([92, 132, 70], [150, 126, 86], (n - 0.5) * 3) : mix([24, 70, 130], [44, 110, 160], n);
+          break;
+        }
+        case 'ice':
+          col = mix([196, 214, 228], [244, 248, 252], n);
+          if (Math.abs(softNoise(s + 9, u * 30, v * 15, 30) - 0.5) < 0.02) col = mix(col, [120, 150, 180], 0.7);
+          break;
+        case 'lava':
+          col = mix([46, 34, 30], [80, 60, 52], n);
+          if (Math.abs(softNoise(s + 5, u * 20, v * 10, 20) - 0.5) < 0.03) col = [255, 120, 40];
+          break;
+        case 'desert':
+          col = mix([170, 92, 52], [222, 160, 104], n);
+          break;
+        default:
+          col = mix([110, 104, 98], [170, 160, 148], n);
+      }
+      // Ice caps where there is water to freeze.
+      if (b.solid && b.kind !== 'lava' && b.water > 0 && lat > 0.85 - b.water / 500 - (b.temp < 0 ? 0.15 : 0)) col = mix(col, [240, 246, 252], 0.85);
+      const k = (py * width + px) * 4;
+      img.data[k] = col[0];
+      img.data[k + 1] = col[1];
+      img.data[k + 2] = col[2];
+      img.data[k + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
   return c;
 }

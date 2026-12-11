@@ -21,7 +21,8 @@ import {
 export type Command =
   | { op: 'build'; kind: BuildingKind; x: number; y: number }
   | { op: 'road'; x0: number; y0: number; x1: number; y1: number }
-  | { op: 'clear'; x: number; y: number };
+  | { op: 'clear'; x: number; y: number }
+  | { op: 'survey'; body: number };
 
 export type Logged = Command & { t: number };
 
@@ -197,6 +198,9 @@ export function apply(city: City, credits: number, cmd: Command): Effects | null
       city.version++;
       return { spent: c.cost, demolished: null };
     }
+    case 'survey':
+      // Handled by the world (it is about the star system, not the city).
+      return null;
     case 'clear': {
       const c = checkClear(city, cmd.x, cmd.y);
       if (!c.ok) return null;

@@ -221,6 +221,20 @@ export class CityView {
     this.roofs = this.makeRoofs();
     this.roofs.visible = !this.overlay;
     this.dynamic.add(this.roofs, this.makeTrees());
+
+    // Observatory domes on survey telescopes.
+    const scopes = this.city.buildings.filter((b) => b.kind === 'telescope' && !b.gone && b.progress === 0);
+    if (scopes.length) {
+      const dome = new THREE.SphereGeometry(0.62, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2);
+      const domes = new THREE.InstancedMesh(dome, new THREE.MeshLambertMaterial({ color: 0xf4f6f8 }), scopes.length);
+      const dm = new THREE.Matrix4();
+      scopes.forEach((b, i) => {
+        dm.makeTranslation(b.x + b.w / 2 - HALF, b.floors * FLOOR_H + 0.08, b.y + b.h / 2 - HALF);
+        domes.setMatrixAt(i, dm);
+      });
+      domes.castShadow = true;
+      this.dynamic.add(domes);
+    }
     this.lamps = this.makeLamps();
     this.dynamic.add(this.lamps);
 

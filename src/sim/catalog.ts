@@ -27,9 +27,10 @@ export type BuildingKind =
   | 'moduleworks'
   | 'lifeworks'
   | 'atmoworks'
-  | 'ftlworks';
+  | 'ftlworks'
+  | 'telescope';
 
-export type Category = 'housing' | 'work' | 'services' | 'utilities' | 'parks' | 'extraction' | 'industry' | 'advanced';
+export type Category = 'housing' | 'work' | 'services' | 'utilities' | 'parks' | 'extraction' | 'industry' | 'advanced' | 'space';
 
 /** Everything a city can make, store and (later) ship. */
 export type Good =
@@ -109,6 +110,8 @@ export interface BuildingType {
   depot?: boolean;
   /** Chimneys on the roof. */
   smoky?: boolean;
+  /** Hired before ordinary work, like industry (the colony needs it). */
+  priority?: boolean;
 }
 
 const T = (t: Omit<BuildingType, 'open' | 'buildable'> & Partial<Pick<BuildingType, 'open' | 'buildable'>>): BuildingType => ({
@@ -162,6 +165,7 @@ export const CATALOG: Record<BuildingKind, BuildingType> = {
   moduleworks: I('moduleworks', 'Habitat module works', 'advanced', 2, 3, 2, 12000, 100, 600, { input: { alloys: 3, electronics: 1 }, output: { modules: 1 }, ticks: 600 }),
   lifeworks: I('lifeworks', 'Life support works', 'advanced', 2, 3, 2, 12000, 100, 600, { input: { electronics: 2, water: 3, rations: 2 }, output: { lifesupport: 1 }, ticks: 600 }),
   atmoworks: I('atmoworks', 'Atmosphere works', 'advanced', 2, 3, 3, 15000, 120, 700, { input: { alloys: 4, electronics: 2, fuel: 2 }, output: { atmoproc: 1 }, ticks: 900 }, { smoky: true }),
+  telescope: T({ kind: 'telescope', label: 'Survey telescope', category: 'space', size: 2, floors: 2, residents: 0, jobs: 2, cost: 6000, upkeep: 60, buildTicks: 400, priority: true }),
   ftlworks: I('ftlworks', 'FTL works', 'advanced', 2, 4, 3, 25000, 200, 900, { input: { alloys: 4, electronics: 4, rare: 3 }, output: { ftlcore: 1 }, ticks: 1200 }),
 };
 
@@ -182,6 +186,7 @@ export const CATEGORY_LABEL: Record<Category, string> = {
   extraction: 'Extraction',
   industry: 'Industry',
   advanced: 'Advanced',
+  space: 'Space',
 };
 
 /** Water pumps beside open water draw this many times as much. */

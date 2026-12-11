@@ -158,7 +158,11 @@ body {
 }
 
 body[data-view='planet'] .city-only,
-body[data-view='city'] .planet-only {
+body[data-view='system'] .city-only,
+body[data-view='city'] .planet-only,
+body[data-view='system'] .planet-only,
+body:not([data-view='system']) .system-only,
+body:not([data-view='system']) #body-labels {
   display: none;
 }
 
@@ -336,7 +340,8 @@ body[data-tool]:not([data-tool='']) #stage canvas {
   cursor: crosshair;
 }
 
-body[data-view='planet'] #build-bar {
+body[data-view='planet'] #build-bar,
+body[data-view='system'] #build-bar {
   display: none;
 }
 
@@ -413,4 +418,141 @@ body[data-view='planet'] #build-bar {
 
 #stock .good.none {
   opacity: 0.4;
+}
+
+#body-labels .body-label {
+  position: fixed;
+  transform: translateX(-50%);
+  background: none;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-shadow: 0 1px 3px #000;
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+#body-labels .body-label[hidden] {
+  display: none;
+}
+
+#body-labels .body-label.unknown {
+  color: var(--dim);
+  font-style: italic;
+}
+
+#body-labels .body-label[data-home='1'] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+#body-labels .body-label.focus {
+  background: rgba(127, 209, 255, 0.18);
+}
+
+#body-panel {
+  top: 72px;
+  left: 12px;
+  width: 300px;
+  padding: 10px 14px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+#body-panel h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+#body-panel .tag {
+  font-size: 10px;
+  color: #02121e;
+  background: var(--accent);
+  border-radius: 4px;
+  padding: 1px 5px;
+  vertical-align: middle;
+}
+
+#body-panel .sub,
+#body-panel .dim {
+  color: var(--dim);
+}
+
+#body-panel .sub {
+  margin: 2px 0 8px;
+}
+
+#body-panel .verdict {
+  margin: 6px 0 2px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+#body-panel .v-habitable {
+  color: #8fe3a0;
+}
+
+#body-panel .v-terraform {
+  color: #ffd27a;
+}
+
+#body-panel .v-habitat {
+  color: #7fd1ff;
+}
+
+#body-panel .v-none {
+  color: #ff8a80;
+}
+
+#body-panel table {
+  border-collapse: collapse;
+  margin: 6px 0;
+  width: 100%;
+}
+
+#body-panel td,
+#body-panel th {
+  padding: 1px 6px 1px 0;
+  text-align: left;
+  font-weight: normal;
+}
+
+#body-panel tr.ok td:first-child {
+  color: #8fe3a0;
+}
+
+#body-panel tr.no td:first-child {
+  color: #ff8a80;
+}
+
+#body-panel .scope {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--edge);
+  color: var(--dim);
+}
+
+#body-panel button.act {
+  background: var(--accent);
+  color: #02121e;
+  border: 0;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#toast {
+  position: fixed;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 13px;
 }

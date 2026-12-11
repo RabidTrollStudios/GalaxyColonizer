@@ -14,9 +14,13 @@ import { CityView, describeBuilding } from './cityView';
 import { landColourAt } from './art';
 import { colLongitude, rowLatitude } from '../sim/planet';
 import { PlanetView, latLonToVec } from './planetView';
+import { SystemView } from './systemView';
+import { bodyPanelHtml } from './bodyPanel';
+import { isKnown } from '../sim/survey';
+import { habitability, VERDICT_LABEL } from '../sim/race';
 import './style.css';
 
-type View = 'planet' | 'city';
+type View = 'system' | 'planet' | 'city';
 const SPEEDS = [0, 1, 2, 4] as const;
 
 /** Keys that slide the city camera (screen pixels per press). */
@@ -56,6 +60,20 @@ export function start(): void {
   const land = landColourAt(world.planet, rowLatitude(world.site.y) / 100, colLongitude(world.site.x) / 100);
   const city = new CityView(world.city, renderer, land);
   const planet = new PlanetView(world, renderer, city.snapshot(renderer));
+  const system = new SystemView(world.system, seed, planet.surface, el('body-labels'));
+  system.setKnown((id) => isKnown(world, id));
+  let selected: number | null = null;
+  function select(id: number | null): void {
+    selected = id;
+    system.focusOn(id ?? -1);
+    panelStamp = -1;
+  }
+  system.onPick((id) => select(id));
+  let panelStamp = -1;
+  el('body-panel').addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-survey]');
+    if (b && issue(world, { op: 'survey', body: Number(b.dataset.survey) })) panelStamp = -1;
+  });
   let pictured = world.city.version;
 
   /** Orbit shows the city as it was last seen; repaint it if anything was built since. */
@@ -109,7 +127,9 @@ export function start(): void {
   function setView(next: View, animate: boolean): void {
     view = next;
     document.body.dataset.view = next;
-    el('view-name').textContent = next === 'planet' ? 'Orbit' : 'City';
+    el('view-name').textContent = next === 'system' ? 'System' : next === 'planet' ? 'Orbit' : 'City';
+    if (next !== 'planet') el('city-marker').hidden = true;
+    panelStamp = -1;
     el('tooltip').hidden = true;
     if (animate) flash();
   }
@@ -117,6 +137,21 @@ export function start(): void {
   function enterCity(animate = true): void {
     city.enter(performance.now(), animate);
     setView('city', animate);
+  }
+
+  function enterPlanet(animate = true): void {
+    planet.arriveFromSystem(view === 'system' ? Math.max(0.6, system.fill()) : 0.6);
+    setView('planet', animate);
+  }
+
+  function enterSystem(animate = true): void {
+    if (view === 'city') {
+      tools.setTool(null);
+      refreshOrbitPicture();
+    }
+    system.arriveFromPlanet();
+    selected = world.system.home;
+    setView('system', animate);
   }
 
   function leaveCity(animate = true): void {
@@ -138,10 +173,15 @@ export function start(): void {
   setSpeed(speed);
 
   el('city-marker').addEventListener('click', () => planet.flyToCity(performance.now()));
+  el('crumb-system').addEventListener('click', () => {
+    if (view !== 'system') enterSystem();
+  });
   el('crumb-planet').addEventListener('click', () => {
     if (view === 'city') leaveCity();
+    else if (view === 'system') enterPlanet();
   });
   el('crumb-city').addEventListener('click', () => {
+    if (view === 'system') enterPlanet(false);
     if (view === 'planet') planet.flyToCity(performance.now());
   });
 
@@ -180,6 +220,32 @@ export function start(): void {
     }
   }
 
+  // --- System panel and discoveries ---------------------------------------------
+  let seenDiscoveries = 0;
+  let toastUntil = 0;
+  function drawSystemPanel(): void {
+    // A finished survey is news, whatever view you are in.
+    if (world.discoveries.length > seenDiscoveries) {
+      const d = world.discoveries[world.discoveries.length - 1];
+      seenDiscoveries = world.discoveries.length;
+      const b = world.system.bodies[d.body];
+      el('toast').textContent = `Survey complete: ${b.name} · ${VERDICT_LABEL[habitability(b).verdict]}`;
+      el('toast').hidden = false;
+      toastUntil = performance.now() + 6000;
+      panelStamp = -1;
+    }
+    if (toastUntil && performance.now() > toastUntil) {
+      el('toast').hidden = true;
+      toastUntil = 0;
+    }
+    if (view !== 'system') return;
+    // Redraw a few times a second (survey progress), or at once on a change.
+    const stamp = Math.floor(world.tick / 10);
+    if (stamp === panelStamp) return;
+    panelStamp = stamp;
+    el('body-panel').innerHTML = bodyPanelHtml(world, selected);
+  }
+
   // --- Input ---------------------------------------------------------------
   const canvas = renderer.domElement;
   const ndc = (e: MouseEvent): [number, number] => {
@@ -192,9 +258,12 @@ export function start(): void {
       e.preventDefault();
       const steps = Math.sign(e.deltaY) * Math.min(3, Math.max(1, Math.abs(e.deltaY) / 100));
       const [x, y] = ndc(e);
-      if (view === 'planet') {
-        planet.zoom(steps, x, y);
-        if (steps < 0 && planet.wantsJump()) enterCity();
+      if (view === 'system') {
+        system.zoom(steps);
+        if (steps < 0 && system.wantsJump()) enterPlanet();
+      } else if (view === 'planet') {
+        if (planet.zoom(steps, x, y)) enterSystem();
+        else if (steps < 0 && planet.wantsJump()) enterCity();
       } else if (city.zoom(steps, x, y)) {
         leaveCity();
       }
@@ -234,6 +303,11 @@ export function start(): void {
       drag = null;
       return;
     }
+    if (drag && !drag.moved && view === 'system') {
+      const [x, y] = ndc(e);
+      const id = system.pick(x, y);
+      if (id !== null) select(id);
+    }
     if (drag && !drag.moved && view === 'planet') {
       // A click on the city itself flies down to it.
       const [x, y] = ndc(e);
@@ -249,7 +323,8 @@ export function start(): void {
       if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
       drag.x = e.clientX;
       drag.y = e.clientY;
-      if (view === 'planet') {
+      if (view === 'system') system.rotate(dx, dy);
+      else if (view === 'planet') {
         planet.drag(dx, dy);
         if (planet.wantsJump()) enterCity();
       } else if (usingTool(drag.button)) {
@@ -300,6 +375,9 @@ export function start(): void {
       city.pan(px * 60, py * 60);
     }
     else if (e.key === 'Enter' && view === 'planet') planet.flyToCity(performance.now());
+    else if (e.key === 'Enter' && view === 'system') enterPlanet();
+    else if (e.key === 'Escape' && view === 'planet') enterSystem();
+    else if (e.key === 'Escape' && view === 'system' && selected !== null) select(null);
   });
 
   function resize(): void {
@@ -307,6 +385,7 @@ export function start(): void {
     const h = window.innerHeight;
     renderer.setSize(w, h);
     planet.resize(w, h);
+    system.resize(w, h);
     city.resize(w, h);
   }
   window.addEventListener('resize', resize);
@@ -331,7 +410,11 @@ export function start(): void {
     const tickFloat = world.tick + acc;
     const hour = hourAt(tickFloat);
 
-    if (view === 'planet') {
+    if (view === 'system') {
+      system.update(tickFloat);
+      if (system.wantsJump()) enterPlanet();
+      renderer.render(system.scene, system.camera);
+    } else if (view === 'planet') {
       const sunLon = planet.cityLon - (hour - 12) * 15;
       planet.update(latLonToVec(12, sunLon), tickFloat, now);
       // The jump rule holds however the camera got there: wheel, drag or flight.
@@ -355,6 +438,7 @@ export function start(): void {
     const minute = Math.floor(((tickFloat % DAY_TICKS) * 1440) / DAY_TICKS);
     el('clock').textContent = `Day ${dayOf(world.tick)} · ${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
     drawStores();
+    drawSystemPanel();
     const c = world.traffic.census();
     const money = budget(world);
     el('stat-population').textContent = money.population.toLocaleString('en-US');
@@ -372,8 +456,11 @@ export function start(): void {
     requestAnimationFrame(frame);
   }
 
+  el('star-name').textContent = world.system.star.name;
+
   // URL moments.
   if (param('view') === 'city') enterCity(false);
+  else if (param('view') === 'system') enterSystem(false);
   else setView('planet', false);
 
   (window as unknown as { galaxyColonizer: unknown }).galaxyColonizer = {
@@ -393,6 +480,11 @@ export function start(): void {
     },
     leaveCity: () => leaveCity(false),
     hoverCity: (fill: number) => planet.hoverCity(fill),
+    enterSystem: () => enterSystem(false),
+    select: (id: number | null) => select(id),
+    systemFill: () => system.fill(),
+    bodyOnScreen: (id: number) => system.bodyOnScreen(id),
+    known: (id: number) => isKnown(world, id),
     setSpeed,
     credits: () => world.credits,
     budget: () => budget(world),

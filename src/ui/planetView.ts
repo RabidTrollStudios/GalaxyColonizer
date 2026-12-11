@@ -12,7 +12,8 @@ export const CITY_DEG = 3;
 /** The sharper close-up region painted round the city. */
 const REGION_DEG = 24;
 const MIN_ALT = 0.04;
-const MAX_ALT = 5;
+/** Highest the camera goes before handing over to the system view (see maxAlt). */
+const MAX_ALT = 6;
 
 /** Unit vector for a latitude/longitude, matching Three's sphere UVs. */
 export function latLonToVec(lat: number, lon: number, r = 1): THREE.Vector3 {
@@ -298,7 +299,7 @@ export class PlanetView {
 
   private place(): void {
     this.lat = Math.max(-82, Math.min(82, this.lat));
-    this.alt = Math.max(MIN_ALT, Math.min(MAX_ALT, this.alt));
+    this.alt = Math.max(MIN_ALT, Math.min(this.maxAlt(), this.alt));
     this.camera.position.copy(latLonToVec(this.lat, this.lon, 1 + this.alt));
     this.camera.up.set(0, 1, 0);
     this.camera.lookAt(0, 0, 0);
@@ -368,11 +369,39 @@ export class PlanetView {
   }
 
   /** Wheel zoom, pulling toward the point under the cursor when zooming in. */
-  zoom(steps: number, ndcX: number, ndcY: number): void {
+  /** Altitude at which the whole planet fills `fill` of the screen's shorter side. */
+  altitudeForPlanetFill(fill: number): number {
+    const tan = Math.tan((FOV * DEG) / 2);
+    const shorter = Math.min(this.width, this.height);
+    // Vertical span of a unit sphere seen from distance d: 1/sqrt(d^2 - 1) / tan of the half view.
+    const t = (fill * shorter * tan) / this.height;
+    return Math.sqrt(1 + 1 / (t * t)) - 1;
+  }
+
+  /** The planet's own widest view: the whole globe at the exit framing. */
+  maxAlt(): number {
+    return Math.min(MAX_ALT, this.altitudeForPlanetFill(EXIT_FILL));
+  }
+
+  /** Arriving from the system view, with the planet filling `fill` of the screen. */
+  arriveFromSystem(fill: number): void {
+    this.flight = null;
+    this.alt = this.altitudeForPlanetFill(fill);
+    this.place();
+  }
+
+  /** The globe's own surface texture (the system view draws home with it). */
+  get surface(): THREE.Texture {
+    return this.materials[0].uniforms.dayMap.value as THREE.Texture;
+  }
+
+  /** Wheel zoom. Returns true when the player zooms out past the whole planet. */
+  zoom(steps: number, ndcX: number, ndcY: number): boolean {
     this.flight = null;
     const factor = Math.pow(1.15, steps);
     const old = this.alt;
-    const next = Math.max(MIN_ALT, Math.min(MAX_ALT, old * factor));
+    if (steps > 0 && old >= this.maxAlt() * 0.999) return true;
+    const next = Math.max(MIN_ALT, Math.min(this.maxAlt(), old * factor));
     if (next < old) {
       const hit = this.pick(ndcX, ndcY);
       if (hit) {
@@ -383,6 +412,7 @@ export class PlanetView {
     }
     this.alt = next;
     this.place();
+    return false;
   }
 
   drag(dx: number, dy: number): void {

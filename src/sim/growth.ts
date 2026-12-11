@@ -100,7 +100,7 @@ export function stepGrowth(world: World): void {
     if (c.gone || c.job >= 0) continue;
     // Industry hires first (it is what the colony needs); then whoever has most openings.
     let best: Building | null = null;
-    const ranks = (b: Building) => (CATALOG[b.kind].recipe || CATALOG[b.kind].depot ? 1 : 0);
+    const ranks = (b: Building) => (CATALOG[b.kind].recipe || CATALOG[b.kind].depot || CATALOG[b.kind].priority ? 1 : 0);
     for (const b of city.buildings) {
       if (!isFinished(b) || b.jobs <= city.staff[b.id]) continue;
       if (!best || ranks(b) > ranks(best) || (ranks(b) === ranks(best) && b.jobs - city.staff[b.id] > best.jobs - city.staff[best.id])) best = b;
@@ -127,7 +127,7 @@ function poach(world: World): void {
   for (let k = 0; k < POACH_PER_CHECK; k++) {
     let target: Building | null = null;
     for (const b of city.buildings) {
-      if (!isFinished(b) || !CATALOG[b.kind].recipe || b.jobs <= city.staff[b.id]) continue;
+      if (!isFinished(b) || !(CATALOG[b.kind].recipe || CATALOG[b.kind].priority) || b.jobs <= city.staff[b.id]) continue;
       if (!target || b.jobs - city.staff[b.id] > target.jobs - city.staff[target.id]) target = b;
     }
     if (!target) return;

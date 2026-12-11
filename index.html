@@ -12,6 +12,8 @@
     <header class="bar top">
       <nav class="crumbs">
         <span class="game">Galaxy Colonizer</span>
+        <button id="crumb-system" data-testid="crumb-system" title="The home system"><span id="star-name"></span></button>
+        <span class="sep">›</span>
         <button id="crumb-planet" data-testid="crumb-planet" title="Back to orbit (Esc)"><span id="planet-name"></span></button>
         <span class="sep">›</span>
         <button id="crumb-city" data-testid="crumb-city" title="Fly down to the city (Enter)"><span id="city-name"></span></button>
@@ -44,11 +46,16 @@
       <div id="stock-list"></div>
     </aside>
 
+    <div id="body-labels"></div>
+    <aside id="body-panel" class="bar system-only" data-testid="body-panel"></aside>
+    <div id="toast" data-testid="toast" hidden></div>
+
     <button id="city-marker" data-testid="city-marker" hidden><i></i><span id="marker-name"></span></button>
     <div id="tooltip" data-testid="tooltip" hidden></div>
 
     <footer class="hint">
-      <span class="planet-only">Scroll to zoom · drag to turn the world · click the city to fly down</span>
+      <span class="system-only">Scroll to zoom · drag to turn · click a world to look at it · zoom into home (or Enter) to go down</span>
+      <span class="planet-only">Scroll to zoom · drag to turn the world · click the city to fly down · zoom out (or Esc) for the system</span>
       <span class="city-only">Scroll to zoom · drag or WASD to pan · right-drag to turn · R road · B bulldoze · H happiness · Esc cancels, then orbit</span>
     </footer>
 

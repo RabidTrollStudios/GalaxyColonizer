@@ -8,6 +8,8 @@ import { stepGrowth, vacate } from './growth';
 import { stepNeeds } from './needs';
 import { emptyStock, stepProduction, type Stock } from './production';
 import { GOODS } from './catalog';
+import { generateSystem, type StarSystem } from './system';
+import { isKnown, stepSurvey } from './survey';
 
 /** The world opens at 6:30 on day 1, just before the morning rush. */
 export const START_TICK = Math.floor((DAY_TICKS * 390) / 1440);
@@ -30,12 +32,20 @@ export interface World {
   mood: number;
   /** Goods in the city's stores. */
   stock: Stock;
+  /** The home star system, and survey work done on each of its worlds. */
+  system: StarSystem;
+  survey: number[];
+  /** The world the player asked the telescopes to look at, or -1 for nearest first. */
+  surveyTarget: number;
+  /** Surveys finished, in order. */
+  discoveries: { body: number; tick: number }[];
 }
 
 export function createWorld(seed: number): World {
   const planet = generatePlanet(seed);
   const site = chooseCitySite(planet);
   const city = generateCity(seed, site);
+  const system = generateSystem(seed, planet);
   return {
     seed,
     tick: START_TICK,
@@ -49,6 +59,10 @@ export function createWorld(seed: number): World {
     log: [],
     mood: 60,
     stock: emptyStock(),
+    system,
+    survey: system.bodies.map(() => 0),
+    surveyTarget: -1,
+    discoveries: [],
   };
 }
 
@@ -57,6 +71,7 @@ export function stepWorld(world: World): void {
   stepNeeds(world);
   stepGrowth(world);
   stepProduction(world);
+  stepSurvey(world);
   world.tick++;
 }
 
@@ -67,6 +82,13 @@ export function advanceTo(world: World, tick: number): void {
 
 /** Carries out a player command now. Returns false (and changes nothing) if it isn't allowed. */
 export function issue(world: World, cmd: Command): boolean {
+  if (cmd.op === 'survey') {
+    const b = world.system.bodies[cmd.body];
+    if (!b || isKnown(world, b.id)) return false;
+    world.surveyTarget = b.id;
+    world.log.push({ ...cmd, t: world.tick });
+    return true;
+  }
   const done = apply(world.city, world.credits, cmd);
   if (!done) return false;
   world.credits -= done.spent;
@@ -98,5 +120,7 @@ export function worldHash(world: World): number {
   for (const g of GOODS) h = hash(h, world.stock[g]);
   for (const b of world.city.buildings) h = hash(h, b.work);
   for (const v of world.traffic.travellers) h = hash(h, v.amount);
+  for (const s of world.survey) h = hash(h, s);
+  h = hash(h, world.surveyTarget);
   return h;
 }

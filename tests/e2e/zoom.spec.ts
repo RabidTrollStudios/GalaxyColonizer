@@ -119,6 +119,7 @@ test.describe('screenshots', () => {
     ['orbit-dawn', '?seed=1&speed=0'],
     ['city-morning-rush', '?seed=1&view=city&tick=850&speed=0'],
     ['city-night', '?seed=1&view=city&tick=2300&speed=0'],
+    ['system', '?seed=1&view=system&speed=0'],
   ] as const;
   for (const [name, query] of moments) {
     test(name, async ({ page }) => {
