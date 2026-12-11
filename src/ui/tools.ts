@@ -23,12 +23,23 @@ export class BuildTools {
   private spot: { x: number; y: number } | null = null;
   private onChange: () => void;
 
+  /** The settlement the tools act on (0 is home). */
+  private at = 0;
+
   constructor(
     private world: World,
     private view: CityView,
     onChange: () => void,
   ) {
     this.onChange = onChange;
+  }
+
+  /** Points the tools at another settlement's city. */
+  attach(at: number, view: CityView): void {
+    this.view.hideGhost();
+    this.at = at;
+    this.view = view;
+    this.setTool(null);
   }
 
   setTool(tool: Tool): void {
@@ -54,7 +65,7 @@ export class BuildTools {
       this.spot = null;
       return null;
     }
-    const city = this.world.city;
+    const city = this.world.settlements[this.at].city;
     const money = this.world.credits;
     switch (tool.kind) {
       case 'build': {
@@ -111,12 +122,12 @@ export class BuildTools {
     if (!tool) return false;
     let done = false;
     if (tool.kind === 'build' && this.spot) {
-      done = issue(this.world, { op: 'build', kind: tool.building, x: this.spot.x, y: this.spot.y });
+      done = issue(this.world, { op: 'build', kind: tool.building, x: this.spot.x, y: this.spot.y, at: this.at });
     } else if (tool.kind === 'road' && this.roadStart && tile) {
-      done = issue(this.world, { op: 'road', x0: this.roadStart.x, y0: this.roadStart.y, x1: tile.x, y1: tile.y });
+      done = issue(this.world, { op: 'road', x0: this.roadStart.x, y0: this.roadStart.y, x1: tile.x, y1: tile.y, at: this.at });
       this.roadStart = null;
     } else if (tool.kind === 'clear' && tile) {
-      done = issue(this.world, { op: 'clear', x: tile.x, y: tile.y });
+      done = issue(this.world, { op: 'clear', x: tile.x, y: tile.y, at: this.at });
     }
     if (done) this.onChange();
     return done;

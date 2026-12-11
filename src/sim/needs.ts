@@ -1,6 +1,7 @@
 import { isFinished, NEED_MAX, type Building, type BuildingKind, type Citizen, type City, type Need } from './city';
 import { DAY_TICKS, Where, minuteOfDay } from './traffic';
-import type { World } from './world';
+import { CATALOG } from './catalog';
+import type { Settlement, World } from './world';
 
 // Every citizen looks after themselves. Their needs run down through the day;
 // when they are free they weigh each place within reach against how badly they
@@ -78,6 +79,8 @@ export function homeInfo(city: City, home: Building): HomeInfo {
     }
     if (b.kind in REACH && d <= REACH[b.kind as Service]) services[b.kind as Service] = true;
   }
+  // Sealed habitats bring their own power and water.
+  if (CATALOG[home.kind].selfSufficient) services.power = services.waterworks = true;
   const info = { near, services };
   entry.homes.set(home.id, info);
   return info;
@@ -111,9 +114,9 @@ export function choose(city: City, c: Citizen): { need: Exclude<Need, 'rest'>; t
   return best;
 }
 
-export function stepNeeds(world: World): void {
-  const city = world.city;
-  const traffic = world.traffic;
+export function stepNeeds(world: World, s: Settlement = world.settlements[0]): void {
+  const city = s.city;
+  const traffic = s.traffic;
   const minute = minuteOfDay(world.tick);
   const night = minute >= 1320 || minute < 360;
   const slice = world.tick % PASS;
@@ -131,7 +134,7 @@ export function stepNeeds(world: World): void {
     c.mood = moodOf(city, c);
     c.sad = c.mood < MISERABLE ? c.sad + PASS : Math.max(0, c.sad - PASS * 2);
     if (c.sad >= DAY_TICKS && where === Where.Home) {
-      leave(world, c);
+      leave(world, c, s);
       continue;
     }
 
@@ -140,16 +143,16 @@ export function stepNeeds(world: World): void {
       if (trip) traffic.visit(id, c.home, trip.to, STAY[trip.need] + (id % 20), world.tick);
     }
   }
-  if (slice === 0) world.mood = cityMood(city);
+  if (slice === 0) s.mood = cityMood(city);
 }
 
 /** Moves a citizen out of the city for good. */
-export function leave(world: World, c: Citizen): void {
-  const city = world.city;
+export function leave(world: World, c: Citizen, s: Settlement = world.settlements[0]): void {
+  const city = s.city;
   c.gone = true;
   city.occupants[c.home]--;
   if (c.job >= 0) city.staff[c.job]--;
-  world.traffic.where[c.id] = Where.Gone;
+  s.traffic.where[c.id] = Where.Gone;
 }
 
 /** Average mood of everyone living in the city, 0 to 100. */

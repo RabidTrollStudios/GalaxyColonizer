@@ -3,9 +3,25 @@
 A game of exploring, colonizing and terraforming a galaxy. Every world is generated from a seed;
 every colony is a city whose citizens live their own lives.
 
-This build is the start of stage 1, **build your home world**: a seeded home planet seen from
-orbit, and its first city, busy with commuters, deliveries, shoppers and lunch crowds. You zoom
-from space straight down into the city and back out again.
+This build is stage 1, **build your home world**, through to the first colony:
+
+- **Three levels, one zoom.** The home star system, the home planet from orbit, and its first city.
+  Zooming in jumps down a level once the whole of what is below is framed with space around it;
+  zooming all the way out jumps back up.
+- **A busy city that runs itself.** Every citizen has a home, maybe a job, and needs (food, rest, fun,
+  health). They decide for themselves where to go, so the streets fill at rush hour and in the evening.
+  How happy they are sets how hard they work, whether people move in, and what taxes bring in.
+- **You build.** Roads, homes, shops, offices, services, parks, utilities: pick one and click near a
+  road (it snaps into place). Construction takes time. Bulldoze what you don't want.
+- **Industry.** Ore, rare elements, fertile land and water lie around the city. Mines, farms and pumps
+  extract them; smelters, refineries and works turn them into alloys, fuel, rations, electronics, and
+  at the top, habitat modules, life support, atmosphere processors and FTL cores. Trucks carry it all.
+- **The home system.** Survey telescopes study the other worlds: gravity, temperature, air. Each one is
+  habitable, terraformable, fit only for sealed habitats, or a gas giant (whose moons may do).
+- **The first colony.** Build a spaceport (which also sells surplus goods) and a shipyard, gather the
+  cargo and forty volunteers, and launch. The colony is a new city of its own: domes until the air can
+  be breathed, atmosphere processors if you are terraforming, and supply ships from home to keep it
+  going until it can.
 
 ## Run
 
@@ -30,14 +46,13 @@ before running browser tests: Vite allows one dev server per project.
 
 ## Controls
 
-| | Orbit | City |
-| --- | --- | --- |
-| Scroll | Zoom (toward the cursor) | Zoom; all the way out returns to orbit |
-| Drag | Turn the world | Pan |
-| Right-drag (or Shift-drag) | | Turn and tilt |
-| Click | The city or its marker flies down | |
-| Hover | | Names a building |
-| Keys | Enter flies to the city | Esc returns to orbit |
+| | System | Orbit | City |
+| --- | --- | --- | --- |
+| Scroll | Zoom; into home (or a colony) to go down | Zoom; all the way out for the system | Zoom; all the way out to go up |
+| Drag | Turn | Turn the world | Pan (also WASD) |
+| Right-drag | | | Turn and tilt |
+| Click | A world: its panel | The city flies you down | Place with the selected tool |
+| Keys | Enter goes down | Enter flies to the city, Esc goes up | R road, B bulldoze, H happiness, Esc cancels then goes up |
 
 Space pauses, 1/2/3 set the speed. One game day is four minutes at normal speed.
 
@@ -50,24 +65,23 @@ doesn't bounce straight back; the next one does. The rule lives in `src/ui/frami
 
 ## How it is built
 
-- `src/sim/`: the simulation. No browser code. Integers only, seeded random streams, a fixed
-  tick (10 per second), so a seed and a tick always give the same world.
-  - `planet.ts`: the home planet (elevation, moisture, biomes, sea level) and the city site.
-  - `city.ts`: the starting city: coastline, street grid, zoned buildings, residents and jobs.
-  - `traffic.ts`: citizens commuting, running errands and walking to lunch; delivery trucks.
-  - `world.ts`: ties them together; `worldHash` fingerprints the state.
-- `src/ui/`: drawing with Three.js. Nothing here feeds back into the simulation.
-  - `planetView.ts`: the globe, clouds, atmosphere, stars, and the sharper close-up region and
-    city patch where you land.
-  - `cityView.ts`: buildings (windows light up by time of day), trees, lamps, cars, walkers,
-    factory smoke, day and night lighting, and the city camera.
-  - `art.ts`: textures painted from the seed. `framing.ts`: the zoom-jump rule.
-  - `main.ts`: the loop, input, HUD and the two views.
+- `src/sim/`: the simulation. No browser code. Integers only, seeded random streams, a fixed tick (10 a
+  second), and every player action is a command in a log, so a seed and a log rebuild any moment.
+  - `planet.ts`, `city.ts`, `system.ts`: the home planet, its cities, and the star system.
+  - `catalog.ts`: every building and good as plain data. `build.ts`: the player's commands and rules.
+  - `traffic.ts`, `needs.ts`, `growth.ts`: citizens on the move, their needs and mood, newcomers, jobs,
+    construction, the treasury.
+  - `production.ts`: deposits, recipes, cargo. `survey.ts`, `race.ts`: what is out there, and who can
+    live there. `colony.ts`: spaceport trade, colony ships, colonies, supply ships, terraforming.
+  - `world.ts`: settlements (home and colonies alike), the step, commands, replay, the state hash.
+- `src/ui/`: drawing with Three.js; nothing here feeds back into the simulation. `systemView.ts`,
+  `planetView.ts`, `cityView.ts` for the three levels; `tools.ts` for building; `bodyPanel.ts` for a
+  world's details; `art.ts` for textures painted from the seed; `framing.ts` for the zoom-jump rule.
 
 ### Testing hooks
 
-- Any moment by URL: `?seed=1&view=city&tick=850&speed=0` (`view` is `planet` or `city`,
+- Any moment by URL: `?seed=1&view=city&tick=850&speed=0` (`view` is `system`, `planet` or `city`,
   `speed` is 0, 1, 2 or 4).
-- State from the page: `window.galaxyColonizer` (`view()`, `tick()`, `hash()`, `census()`,
-  `framing()`, `flyToCity()`, `hoverCity(fill)`, `leaveCity()`, `setSpeed(n)`).
+- State from the page: `window.galaxyColonizer` (`world`, `view()`, `tick()`, `hash()`, `issue(command)`,
+  `credits()`, `stock()`, `select(world)`, `enterSystem()`, `enterColony(i)`, `setSpeed(n)` and more).
 - Every element a test needs has a `data-testid`.

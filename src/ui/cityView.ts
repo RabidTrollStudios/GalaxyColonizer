@@ -103,8 +103,12 @@ export class CityView {
   private tilt: { start: number; ms: number } | null = null;
   private fitCache = new Map<string, number>();
 
-  constructor(city: City, renderer: THREE.WebGLRenderer, land?: [number, number, number]) {
+  /** Day-sky colour on another world (null for home's blue). */
+  private alienSky: number | null;
+
+  constructor(city: City, renderer: THREE.WebGLRenderer, land?: [number, number, number], alienSky: number | null = null) {
     this.city = city;
+    this.alienSky = alienSky;
     this.scene.fog = new THREE.Fog(0x8ec5ff, 120, 400);
 
     // Ground: the city's tiles, with the edge rows stretched out to the horizon.
@@ -222,6 +226,24 @@ export class CityView {
     this.roofs.visible = !this.overlay;
     this.dynamic.add(this.roofs, this.makeTrees());
 
+    // Glass habitat domes.
+    const habitats = this.city.buildings.filter((b) => b.kind === 'dome' && !b.gone && b.progress === 0);
+    if (habitats.length) {
+      const glass = new THREE.SphereGeometry(0.95, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2);
+      const domes = new THREE.InstancedMesh(
+        glass,
+        new THREE.MeshPhongMaterial({ color: 0xd8ecff, emissive: 0x334455, transparent: true, opacity: 0.8, shininess: 90 }),
+        habitats.length,
+      );
+      const dm = new THREE.Matrix4();
+      habitats.forEach((b, i) => {
+        dm.makeTranslation(b.x + b.w / 2 - HALF, 0, b.y + b.h / 2 - HALF);
+        domes.setMatrixAt(i, dm);
+      });
+      domes.castShadow = true;
+      this.dynamic.add(domes);
+    }
+
     // Observatory domes on survey telescopes.
     const scopes = this.city.buildings.filter((b) => b.kind === 'telescope' && !b.gone && b.progress === 0);
     if (scopes.length) {
@@ -282,7 +304,7 @@ export class CityView {
       const full = b.floors * FLOOR_H + 0.08;
       const inset = b.w > 1 ? 0.28 : 0.22;
       let height = full;
-      if (b.gone || t.open || t.field) height = 0;
+      if (b.gone || t.open || t.field || (b.kind === 'dome' && b.progress === 0)) height = 0;
       else if (b.progress > 0) {
         this.sites.push(i);
         height = Math.max(0.06, full * (1 - b.progress / t.buildTicks));
@@ -506,7 +528,9 @@ export class CityView {
       const g = this.city.ground[i];
       const [x, z] = tileCentre(i);
       const r = hash(this.city.seed, i, 3);
-      const count = g === Ground.Park ? 1 + (r % 3) : g === Ground.Grass && !this.city.deposit[i] ? (r % 9 === 0 ? 1 : 0) : 0;
+      // Wild trees only where the air is breathable; parks have trees anywhere (inside domes, if need be).
+      const wild = !this.city.sealed && !this.alienSky;
+      const count = g === Ground.Park ? 1 + (r % 3) : wild && g === Ground.Grass && !this.city.deposit[i] ? (r % 9 === 0 ? 1 : 0) : 0;
       for (let k = 0; k < count; k++) {
         const h = hash(this.city.seed, i, 4, k);
         spots.push([x + ((h & 255) / 255 - 0.5) * 0.7, z + (((h >>> 8) & 255) / 255 - 0.5) * 0.7, (h >>> 16) & 255]);
@@ -581,7 +605,7 @@ export class CityView {
       this.sun.color.setRGB(0.6, 0.7, 1);
     }
     this.hemi.intensity = 0.07 + 0.93 * day;
-    const sky = new THREE.Color(0x0a1022).lerp(new THREE.Color(0x8ec5ff), day);
+    const sky = new THREE.Color(0x0a1022).lerp(new THREE.Color(this.alienSky ?? 0x8ec5ff), day);
     sky.lerp(new THREE.Color(0xf09060), dusk * 0.45);
     this.scene.background = sky;
     (this.scene.fog as THREE.Fog).color.copy(sky);
@@ -774,12 +798,15 @@ export class CityView {
     return d;
   }
 
-  /** Arrive from the planet: straight down, then tilt to a city view. */
+  /** How close arrival brings the camera, as a share of the whole-map view (small colonies sit closer). */
+  arrival = 1;
+
+  /** Arrive from above: straight down, then tilt to a city view. */
   enter(now: number, animate: boolean): void {
     this.target.set(0, 0, 0);
     this.yaw = 0;
     this.pitch = animate ? MAX_PITCH : VIEW_PITCH;
-    this.dist = this.fitDistance();
+    this.dist = this.fitDistance() * this.arrival;
     this.tilt = animate ? { start: now, ms: 1300 } : null;
     this.place();
   }
@@ -789,7 +816,7 @@ export class CityView {
       const t = Math.min(1, (now - this.tilt.start) / this.tilt.ms);
       const e = 1 - Math.pow(1 - t, 3);
       this.pitch = MAX_PITCH + (VIEW_PITCH - MAX_PITCH) * e;
-      this.dist = this.fitDistance();
+      this.dist = this.fitDistance() * this.arrival;
       if (t >= 1) this.tilt = null;
     }
     this.place();

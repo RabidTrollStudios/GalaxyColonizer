@@ -1,7 +1,7 @@
 import { CATALOG, GOODS, type Good, type Recipe } from './catalog';
 import { isFinished, type Building, type City } from './city';
 import { DAY_TICKS } from './traffic';
-import type { World } from './world';
+import type { Settlement, World } from './world';
 
 // Industry. A building with a recipe takes its inputs from the city's stores
 // when it starts a cycle, works through it at a pace set by how many of its
@@ -54,11 +54,11 @@ export function nearestDepot(city: City, b: Building): Building | null {
   return best;
 }
 
-export function stepProduction(world: World): void {
-  const city = world.city;
+export function stepProduction(world: World, s: Settlement = world.settlements[0]): void {
+  const city = s.city;
   // Trucks that arrived since last tick.
-  for (const d of world.traffic.deliveries) world.stock[d.good] += d.amount;
-  world.traffic.deliveries.length = 0;
+  for (const d of s.traffic.deliveries) s.stock[d.good] += d.amount;
+  s.traffic.deliveries.length = 0;
 
   for (const b of city.buildings) {
     const recipe = CATALOG[b.kind].recipe;
@@ -69,32 +69,32 @@ export function stepProduction(world: World): void {
         b.waiting = 'workers';
         continue;
       }
-      const missing = GOODS.find((g) => (recipe.input[g] ?? 0) > world.stock[g]);
+      const missing = GOODS.find((g) => (recipe.input[g] ?? 0) > s.stock[g]);
       if (missing) {
         b.waiting = missing;
         continue;
       }
-      for (const g of GOODS) world.stock[g] -= recipe.input[g] ?? 0;
+      for (const g of GOODS) s.stock[g] -= recipe.input[g] ?? 0;
       b.waiting = null;
       b.work = 1;
     }
-    const p = pace(city, b, world.mood);
+    const p = pace(city, b, s.mood);
     b.waiting = p === 0 ? 'workers' : null;
     b.work += p;
     if (b.work <= cycleWork(b, recipe)) continue;
     b.work = 0;
-    ship(world, b);
+    ship(world, b, s);
   }
 }
 
 /** Sends a finished cycle's output to the nearest depot, or straight into store if there is no way there. */
-function ship(world: World, b: Building): void {
-  const depot = nearestDepot(world.city, b);
+function ship(world: World, b: Building, s: Settlement): void {
+  const depot = nearestDepot(s.city, b);
   const out = outputOf(b);
   for (const g of GOODS) {
     const n = out[g];
     if (!n) continue;
-    if (!depot || !world.traffic.haul(b.id, depot.id, g, n, world.tick)) world.stock[g] += n;
+    if (!depot || !s.traffic.haul(b.id, depot.id, g, n, world.tick)) s.stock[g] += n;
   }
 }
 
@@ -112,14 +112,14 @@ export interface Flow {
 }
 
 /** What the city's industry makes and uses of each good per day, as things stand. */
-export function flows(world: World): Record<Good, Flow> {
+export function flows(world: World, s: Settlement = world.settlements[0]): Record<Good, Flow> {
   const out = {} as Record<Good, Flow>;
   for (const g of GOODS) out[g] = { made: 0, used: 0 };
-  const city = world.city;
+  const city = s.city;
   for (const b of city.buildings) {
     const recipe = CATALOG[b.kind].recipe;
     if (!recipe || !isFinished(b) || b.jobs === 0) continue;
-    const p = pace(city, b, world.mood);
+    const p = pace(city, b, s.mood);
     if (p === 0) continue;
     // Cycles per day = DAY_TICKS * pace / work per cycle.
     const perDay = (n: number) => Math.floor((n * DAY_TICKS * p) / cycleWork(b, recipe));

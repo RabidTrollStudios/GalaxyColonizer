@@ -252,6 +252,11 @@ export const KIND_COLOUR: Record<BuildingKind, number> = {
   atmoworks: 0xa8d8a0,
   ftlworks: 0xd9a6d0,
   telescope: 0xe9edf2,
+  spaceport: 0xc9d1da,
+  shipyard: 0x8f9aa8,
+  dome: 0xe8f4ff,
+  pad: 0x8e949c,
+  processor: 0xb9c7a0,
 };
 
 const GROUND_COLOUR: Record<Ground, string> = {
@@ -413,7 +418,8 @@ export function paintCityLights(city: City, px = 16): HTMLCanvasElement {
 type Body = import('../sim/system').Body;
 
 /** A world's surface for the system view, equirectangular, from its kind and readings. */
-export function paintBody(b: Body, seed: number, width = 256): HTMLCanvasElement {
+/** `green` (0 to 1) blends toward seas and green land as a world is terraformed. */
+export function paintBody(b: Body, seed: number, width = 256, green = 0): HTMLCanvasElement {
   const height = width / 2;
   const [c, g] = canvas(width, height);
   const img = g.createImageData(width, height);
@@ -453,6 +459,10 @@ export function paintBody(b: Body, seed: number, width = 256): HTMLCanvasElement
           break;
         default:
           col = mix([110, 104, 98], [170, 160, 148], n);
+      }
+      if (green > 0) {
+        const alive: RGB = n > 0.52 ? mix([74, 126, 60], [128, 140, 84], (n - 0.52) * 4) : mix([30, 86, 150], [52, 120, 170], n * 1.5);
+        col = mix(col, alive, green);
       }
       // Ice caps where there is water to freeze.
       if (b.solid && b.kind !== 'lava' && b.water > 0 && lat > 0.85 - b.water / 500 - (b.temp < 0 ? 0.15 : 0)) col = mix(col, [240, 246, 252], 0.85);

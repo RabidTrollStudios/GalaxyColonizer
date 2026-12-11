@@ -6,7 +6,7 @@ import type { Good } from '../sim/catalog';
 import { budget } from '../sim/growth';
 import { homeMood, homeShortfalls } from '../sim/needs';
 import { flows, outputOf, progressOf } from '../sim/production';
-import { CATALOG, GOODS, GOOD_INFO } from '../sim/catalog';
+import { CATALOG, GOODS, GOOD_INFO, PRICE } from '../sim/catalog';
 import { BuildTools, renderBuildBar, toolTestId, type Tool } from './tools';
 import { paintCityLights } from './art';
 import { DAY_TICKS, TICKS_PER_SECOND, dayOf } from '../sim/traffic';
@@ -18,10 +18,34 @@ import { SystemView } from './systemView';
 import { bodyPanelHtml } from './bodyPanel';
 import { isKnown } from '../sim/survey';
 import { habitability, VERDICT_LABEL } from '../sim/race';
+import { terraformed, type ColonyMode } from '../sim/colony';
+import type { BodyKind } from '../sim/system';
 import './style.css';
 
 type View = 'system' | 'planet' | 'city';
 const SPEEDS = [0, 1, 2, 4] as const;
+
+/** Ground colour of a colony's city, by the kind of world it stands on. */
+const GROUND_OF: Record<BodyKind, [number, number, number]> = {
+  rocky: [146, 138, 128],
+  desert: [196, 128, 84],
+  ocean: [95, 154, 69],
+  ice: [214, 226, 236],
+  lava: [74, 60, 54],
+  gas: [180, 160, 120],
+  icegiant: [160, 200, 220],
+};
+
+/** Day sky over a colony, by the kind of world (thin or strange air tints it). */
+const SKY_OF: Record<BodyKind, number> = {
+  rocky: 0x9aa4b4,
+  desert: 0xe0b48c,
+  ocean: 0x8ec5ff,
+  ice: 0xb8cce0,
+  lava: 0x8a5a48,
+  gas: 0xd8c098,
+  icegiant: 0xa8d4e8,
+};
 
 /** Keys that slide the city camera (screen pixels per press). */
 const PAN_KEYS: Record<string, [number, number]> = {
@@ -58,8 +82,26 @@ export function start(): void {
   renderer.domElement.dataset.testid = 'canvas';
 
   const land = landColourAt(world.planet, rowLatitude(world.site.y) / 100, colLongitude(world.site.x) / 100);
-  const city = new CityView(world.city, renderer, land);
-  const planet = new PlanetView(world, renderer, city.snapshot(renderer));
+  // One city view per settlement, made when first visited. `active` is the settlement on show.
+  const homeView = new CityView(world.city, renderer, land);
+  homeView.moodOf = (b) => homeMood(world.city, b);
+  const cityViews: CityView[] = [homeView];
+  let city = homeView;
+  let active = 0;
+  const cur = () => world.settlements[active];
+  function viewFor(i: number): CityView {
+    if (!cityViews[i]) {
+      const s = world.settlements[i];
+      const kind = world.system.bodies[s.body].kind;
+      const v = new CityView(s.city, renderer, GROUND_OF[kind], SKY_OF[kind]);
+      v.moodOf = (b) => homeMood(s.city, b);
+      v.arrival = 0.42;
+      v.resize(window.innerWidth, window.innerHeight);
+      cityViews[i] = v;
+    }
+    return cityViews[i];
+  }
+  const planet = new PlanetView(world, renderer, homeView.snapshot(renderer));
   const system = new SystemView(world.system, seed, planet.surface, el('body-labels'));
   system.setKnown((id) => isKnown(world, id));
   let selected: number | null = null;
@@ -69,10 +111,40 @@ export function start(): void {
     panelStamp = -1;
   }
   system.onPick((id) => select(id));
+  system.landable = (id) => world.system.bodies[id].home || world.settlements.some((x) => x.body === id);
   let panelStamp = -1;
+  let planMode: ColonyMode | null = null;
   el('body-panel').addEventListener('click', (e) => {
-    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-survey]');
-    if (b && issue(world, { op: 'survey', body: Number(b.dataset.survey) })) panelStamp = -1;
+    const t = e.target as HTMLElement;
+    const survey = t.closest<HTMLButtonElement>('[data-survey]');
+    if (survey && issue(world, { op: 'survey', body: Number(survey.dataset.survey) })) panelStamp = -1;
+    const mode = t.closest<HTMLButtonElement>('[data-mode]');
+    if (mode) {
+      planMode = mode.dataset.mode as ColonyMode;
+      panelStamp = -1;
+    }
+    const launch = t.closest<HTMLButtonElement>('[data-launch]');
+    if (launch) {
+      const body = Number(launch.dataset.launch);
+      if (issue(world, { op: 'launch', body, mode: launch.dataset.launchMode as ColonyMode })) {
+        toast(`Colony ship launched for ${world.system.bodies[body].name}`);
+      }
+      panelStamp = -1;
+    }
+    const visit = t.closest<HTMLButtonElement>('[data-visit]');
+    if (visit) enterCity(true, Number(visit.dataset.visit));
+    const supply = t.closest<HTMLButtonElement>('[data-supply]');
+    if (supply) {
+      const cargo: Partial<Record<Good, number>> = {};
+      for (const input of el('body-panel').querySelectorAll<HTMLInputElement>('[data-cargo]')) {
+        const n = Math.max(0, Math.floor(Number(input.value) || 0));
+        if (n) cargo[input.dataset.cargo as Good] = n;
+      }
+      const to = Number(supply.dataset.supply);
+      if (issue(world, { op: 'supply', to, cargo })) toast(`Supply ship on its way to ${world.settlements[to].name}`);
+      else toast('The supply ship can’t go: check the cargo and the fuel at home');
+      panelStamp = -1;
+    }
   });
   let pictured = world.city.version;
 
@@ -80,17 +152,16 @@ export function start(): void {
   function refreshOrbitPicture(): void {
     if (pictured === world.city.version) return;
     pictured = world.city.version;
-    city.sync(world.tick);
-    planet.setCityPictures(city.snapshot(renderer), paintCityLights(world.city, 16));
+    homeView.sync(world.tick);
+    planet.setCityPictures(homeView.snapshot(renderer), paintCityLights(world.city, 16));
   }
 
-  const tools = new BuildTools(world, city, () => {
+  const tools = new BuildTools(world, homeView, () => {
     const id = toolTestId(tools.tool);
     for (const b of document.querySelectorAll<HTMLButtonElement>('#build-bar button')) b.classList.toggle('on', b.dataset.testid === id);
     document.body.dataset.tool = tools.tool ? (tools.tool.kind === 'build' ? tools.tool.building : tools.tool.kind) : '';
     if (!tools.tool) el('tooltip').hidden = true;
   });
-  city.moodOf = (b) => homeMood(world.city, b);
   function setOverlay(on: boolean): void {
     city.setOverlay(on);
     el('overlay-happiness').classList.toggle('on', on);
@@ -111,8 +182,11 @@ export function start(): void {
   let hovered: string | null = null;
 
   // --- HUD -----------------------------------------------------------------
-  el('planet-name').textContent = world.planet.name;
-  el('city-name').textContent = world.city.name;
+  function updateCrumbs(): void {
+    el('planet-name').textContent = active ? world.system.bodies[cur().body].name : world.planet.name;
+    el('city-name').textContent = cur().name;
+  }
+  updateCrumbs();
   el('marker-name').textContent = world.city.name;
 
   const fade = el('fade');
@@ -134,9 +208,24 @@ export function start(): void {
     if (animate) flash();
   }
 
-  function enterCity(animate = true): void {
+  /** Shows a settlement's city (0, home, unless a colony is asked for). */
+  function enterCity(animate = true, at = 0): void {
+    if (at !== active) {
+      active = at;
+      city = viewFor(at);
+      tools.attach(at, city);
+      city.setOverlay(document.body.dataset.overlay === 'happiness');
+    }
+    updateCrumbs();
     city.enter(performance.now(), animate);
     setView('city', animate);
+  }
+
+  /** From the system view, down to whatever is framed: home's planet, or a colony's city. */
+  function goDown(): void {
+    const id = system.focus;
+    if (world.system.bodies[id].home) enterPlanet();
+    else enterCity(true, world.settlements.findIndex((x) => x.body === id));
   }
 
   function enterPlanet(animate = true): void {
@@ -145,16 +234,28 @@ export function start(): void {
   }
 
   function enterSystem(animate = true): void {
+    const body = cur().body;
     if (view === 'city') {
       tools.setTool(null);
       refreshOrbitPicture();
     }
-    system.arriveFromPlanet();
-    selected = world.system.home;
+    system.arriveFromPlanet(body);
+    selected = body;
+    // Back up top, the home city is the one the breadcrumbs lead down to.
+    if (active) {
+      active = 0;
+      city = homeView;
+      tools.attach(0, homeView);
+      updateCrumbs();
+    }
     setView('system', animate);
   }
 
   function leaveCity(animate = true): void {
+    if (active) {
+      enterSystem(animate);
+      return;
+    }
     tools.setTool(null);
     refreshOrbitPicture();
     planet.arriveFromCity();
@@ -186,7 +287,9 @@ export function start(): void {
   });
 
   // --- Stores ----------------------------------------------------------------
-  const stockRows = new Map<Good, { amount: HTMLElement; rate: HTMLElement; row: HTMLElement }>();
+  const stockRows = new Map<Good, { amount: HTMLElement; rate: HTMLElement; row: HTMLElement; sell: HTMLButtonElement }>();
+  /** The settlement whose numbers the HUD shows: the colony you are in, else home. */
+  const shown = () => (view === 'city' ? cur() : world.settlements[0]);
   {
     const host = el('stock-list');
     let tier = '';
@@ -201,49 +304,83 @@ export function start(): void {
       const row = document.createElement('div');
       row.className = 'good';
       row.dataset.testid = `stock-${g}`;
-      row.innerHTML = `<i style="background:#${info.colour.toString(16).padStart(6, '0')}"></i><span>${info.label}</span><b></b><em></em>`;
+      row.innerHTML = `<i style="background:#${info.colour.toString(16).padStart(6, '0')}"></i><span>${info.label}</span><b></b><em></em><button data-testid="sell-${g}" hidden>Sell</button>`;
       host.appendChild(row);
-      stockRows.set(g, { amount: row.querySelector('b')!, rate: row.querySelector('em')!, row });
+      const sellButton = row.querySelector('button')!;
+      sellButton.addEventListener('click', (e) => {
+        const amount = e.shiftKey ? world.stock[g] : Math.min(10, world.stock[g]);
+        if (amount > 0) issue(world, { op: 'sell', good: g, amount });
+        stockFrame = 0;
+      });
+      stockRows.set(g, { amount: row.querySelector('b')!, rate: row.querySelector('em')!, row, sell: sellButton });
     }
   }
   let stockFrame = 0;
   function drawStores(): void {
     if (stockFrame++ % 15) return;
-    const f = flows(world);
+    const s = shown();
+    const f = flows(world, s);
+    const port = s === world.settlements[0] && world.city.buildings.some((b) => b.kind === 'spaceport' && !b.gone && b.progress === 0);
+    el('stock-where').textContent = world.settlements.length > 1 ? ` · ${s.name}` : '';
     for (const g of GOODS) {
       const r = stockRows.get(g)!;
-      r.amount.textContent = world.stock[g].toLocaleString('en-US');
+      r.amount.textContent = s.stock[g].toLocaleString('en-US');
       const net = f[g].made - f[g].used;
       r.rate.textContent = f[g].made || f[g].used ? `${net >= 0 ? '+' : '−'}${Math.abs(net)}/day` : '';
       r.rate.dataset.sign = net >= 0 ? 'up' : 'down';
-      r.row.classList.toggle('none', world.stock[g] === 0 && !f[g].made && !f[g].used);
+      r.row.classList.toggle('none', s.stock[g] === 0 && !f[g].made && !f[g].used);
+      r.sell.hidden = !port || s.stock[g] === 0;
+      r.sell.title = `Sell ${Math.min(10, s.stock[g])} at the spaceport for ${(PRICE[g] * Math.min(10, s.stock[g])).toLocaleString('en-US')} credits (shift: sell all)`;
     }
   }
 
   // --- System panel and discoveries ---------------------------------------------
   let seenDiscoveries = 0;
+  let seenFounded = 0;
+  let warnedDay = -1;
   let toastUntil = 0;
+  function toast(text: string): void {
+    el('toast').textContent = text;
+    el('toast').hidden = false;
+    toastUntil = performance.now() + 6000;
+  }
   function drawSystemPanel(): void {
     // A finished survey is news, whatever view you are in.
     if (world.discoveries.length > seenDiscoveries) {
       const d = world.discoveries[world.discoveries.length - 1];
       seenDiscoveries = world.discoveries.length;
       const b = world.system.bodies[d.body];
-      el('toast').textContent = `Survey complete: ${b.name} · ${VERDICT_LABEL[habitability(b).verdict]}`;
-      el('toast').hidden = false;
-      toastUntil = performance.now() + 6000;
+      toast(`Survey complete: ${b.name} · ${VERDICT_LABEL[habitability(b).verdict]}`);
       panelStamp = -1;
     }
     if (toastUntil && performance.now() > toastUntil) {
       el('toast').hidden = true;
       toastUntil = 0;
     }
+    if (world.founded.length > seenFounded) {
+      const f = world.founded[world.founded.length - 1];
+      seenFounded = world.founded.length;
+      toast(`Colony founded: ${world.settlements[f.settlement].name}`);
+      system.markColonies(new Set(world.settlements.slice(1).map((x) => x.body)));
+      panelStamp = -1;
+    }
+    // Warn once a day when a sealed colony is about to run out of air.
+    const day = Math.floor(world.tick / DAY_TICKS);
+    if (day !== warnedDay) {
+      warnedDay = day;
+      for (const s of world.settlements.slice(1)) {
+        const people = s.city.citizens.filter((x) => !x.gone).length;
+        if (s.city.sealed && s.stock.lifesupport < Math.ceil(people / 40) * 2) toast(`${s.name}: life support is running low. Send a supply ship.`);
+      }
+    }
     if (view !== 'system') return;
-    // Redraw a few times a second (survey progress), or at once on a change.
+    // Redraw a few times a second (survey progress), or at once on a change; not while typing in it.
     const stamp = Math.floor(world.tick / 10);
     if (stamp === panelStamp) return;
+    const typing = document.activeElement instanceof HTMLInputElement && el('body-panel').contains(document.activeElement);
+    if (typing && panelStamp !== -1) return;
     panelStamp = stamp;
-    el('body-panel').innerHTML = bodyPanelHtml(world, selected);
+    el('body-panel').innerHTML = bodyPanelHtml(world, selected, planMode);
   }
 
   // --- Input ---------------------------------------------------------------
@@ -260,7 +397,7 @@ export function start(): void {
       const [x, y] = ndc(e);
       if (view === 'system') {
         system.zoom(steps);
-        if (steps < 0 && system.wantsJump()) enterPlanet();
+        if (steps < 0 && system.wantsJump()) goDown();
       } else if (view === 'planet') {
         if (planet.zoom(steps, x, y)) enterSystem();
         else if (steps < 0 && planet.wantsJump()) enterCity();
@@ -343,10 +480,10 @@ export function start(): void {
       const tip = el('tooltip');
       hovered = b
         ? describeBuilding(b, {
-            occupants: world.city.occupants[b.id],
-            staff: world.city.staff[b.id],
-            mood: b.residents ? homeMood(world.city, b) : null,
-            shortOf: b.residents && b.progress === 0 ? homeShortfalls(world.city, b) : [],
+            occupants: cur().city.occupants[b.id],
+            staff: cur().city.staff[b.id],
+            mood: b.residents ? homeMood(cur().city, b) : null,
+            shortOf: b.residents && b.progress === 0 ? homeShortfalls(cur().city, b) : [],
             makes: CATALOG[b.kind].recipe ? outputOf(b) : undefined,
             progress: progressOf(b),
           })
@@ -375,7 +512,10 @@ export function start(): void {
       city.pan(px * 60, py * 60);
     }
     else if (e.key === 'Enter' && view === 'planet') planet.flyToCity(performance.now());
-    else if (e.key === 'Enter' && view === 'system') enterPlanet();
+    else if (e.key === 'Enter' && view === 'system') {
+      if (system.focus >= 0 && system.landable(system.focus)) goDown();
+      else enterPlanet();
+    }
     else if (e.key === 'Escape' && view === 'planet') enterSystem();
     else if (e.key === 'Escape' && view === 'system' && selected !== null) select(null);
   });
@@ -412,7 +552,9 @@ export function start(): void {
 
     if (view === 'system') {
       system.update(tickFloat);
-      if (system.wantsJump()) enterPlanet();
+      system.drawShips(world.ships, tickFloat);
+      for (const s of world.settlements) if (s.colony && s.colony.terraform > 0) system.paintTerraform(s.body, terraformed(s));
+      if (system.wantsJump()) goDown();
       renderer.render(system.scene, system.camera);
     } else if (view === 'planet') {
       const sunLon = planet.cityLon - (hour - 12) * 15;
@@ -431,7 +573,7 @@ export function start(): void {
       city.update(now);
       city.sync(tickFloat);
       city.setTime(hour);
-      city.updateMovers(world.traffic, acc, tickFloat);
+      city.updateMovers(cur().traffic, acc, tickFloat);
       renderer.render(city.scene, city.camera);
     }
 
@@ -439,12 +581,15 @@ export function start(): void {
     el('clock').textContent = `Day ${dayOf(world.tick)} · ${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
     drawStores();
     drawSystemPanel();
-    const c = world.traffic.census();
-    const money = budget(world);
+    const here = shown();
+    const c = here.traffic.census();
+    const money = budget(world, here);
+    // The treasury is shared, so the daily net is everyone's.
+    money.net = world.settlements.reduce((sum, x) => sum + budget(world, x).net, 0);
     el('stat-population').textContent = money.population.toLocaleString('en-US');
     el('stat-working').textContent = c.work.toLocaleString('en-US');
     el('stat-moving').textContent = c.travel.toLocaleString('en-US');
-    el('stat-buildings').textContent = world.city.buildings.filter((b) => !b.gone && b.progress === 0).length.toLocaleString('en-US');
+    el('stat-buildings').textContent = here.city.buildings.filter((b) => !b.gone && b.progress === 0).length.toLocaleString('en-US');
     el('stat-credits').textContent = world.credits.toLocaleString('en-US');
     const net = el('stat-net');
     net.textContent = `${money.net >= 0 ? '+' : '−'}${Math.abs(money.net).toLocaleString('en-US')}/day`;
@@ -489,7 +634,9 @@ export function start(): void {
     credits: () => world.credits,
     budget: () => budget(world),
     issue: (cmd: Command) => issue(world, cmd),
-    canBuild: (kind: BuildingKind, x: number, y: number) => checkBuild(world.city, world.credits, kind, x, y).ok,
+    canBuild: (kind: BuildingKind, x: number, y: number) => checkBuild(cur().city, world.credits, kind, x, y).ok,
+    enterColony: (i: number) => enterCity(false, i),
+    active: () => active,
     setTool: (t: Tool) => tools.setTool(t),
     setOverlay,
     mood: () => world.mood,

@@ -1,4 +1,5 @@
-import { CATALOG, ROAD_COST, type BuildingKind } from './catalog';
+import { CATALOG, ROAD_COST, type BuildingKind, type Good } from './catalog';
+import type { ColonyMode } from './colony';
 import {
   CITY_SIZE,
   DIRS,
@@ -18,11 +19,15 @@ import {
 // command; the same command on the same world always has the same result, so
 // a log of commands replays a game exactly.
 
+/** City commands act on settlement `at` (0, home, when left out). */
 export type Command =
-  | { op: 'build'; kind: BuildingKind; x: number; y: number }
-  | { op: 'road'; x0: number; y0: number; x1: number; y1: number }
-  | { op: 'clear'; x: number; y: number }
-  | { op: 'survey'; body: number };
+  | { op: 'build'; kind: BuildingKind; x: number; y: number; at?: number }
+  | { op: 'road'; x0: number; y0: number; x1: number; y1: number; at?: number }
+  | { op: 'clear'; x: number; y: number; at?: number }
+  | { op: 'survey'; body: number }
+  | { op: 'sell'; good: Good; amount: number }
+  | { op: 'launch'; body: number; mode: ColonyMode }
+  | { op: 'supply'; to: number; cargo: Partial<Record<Good, number>> };
 
 export type Logged = Command & { t: number };
 
@@ -48,9 +53,10 @@ export function connected(city: City): Uint8Array {
 }
 
 /** Can a building of `kind` go with its top-left corner at (x, y)? */
-export function checkBuild(city: City, credits: number, kind: BuildingKind, x: number, y: number): Check {
+export function checkBuild(city: City, credits: number, kind: BuildingKind, x: number, y: number, founding = false): Check {
   const t = CATALOG[kind];
-  if (!t.buildable) return NO(`${t.label} can't be built`);
+  // When a colony is founded, its landing pad goes down like any building, though players can't place one.
+  if (!t.buildable && !founding) return NO(`${t.label} can't be built`);
   for (let dy = 0; dy < t.size; dy++) {
     for (let dx = 0; dx < t.size; dx++) {
       const tx = x + dx;
@@ -63,6 +69,10 @@ export function checkBuild(city: City, credits: number, kind: BuildingKind, x: n
     }
   }
   if (t.deposit && depositTiles(city, x, y, t.size, t.deposit) === 0) return NO(`Must stand on ${DEPOSIT_WORDS[t.deposit]}`);
+  if (t.requires && !city.buildings.some((b) => b.kind === t.requires && !b.gone && b.progress === 0)) {
+    return NO(`Needs a ${CATALOG[t.requires].label} first`);
+  }
+  if (city.sealed && t.residents > 0 && !t.sealed) return NO("The air isn't breathable: build habitat domes");
   const reach = connected(city);
   if (doorFor(city, x, y, t.size, (r) => reach[r] === 1) < 0) return NO('Needs a road beside it');
   if (credits < t.cost) return NO(`Needs ${t.cost.toLocaleString('en-US')} credits`);
@@ -75,7 +85,7 @@ export function checkBuild(city: City, credits: number, kind: BuildingKind, x: n
  * Returns the top-left corner, or null when nothing nearby fits. Money is
  * not considered: the check on placing says if it can't be afforded.
  */
-export function easyPlace(city: City, kind: BuildingKind, cx: number, cy: number): { x: number; y: number } | null {
+export function easyPlace(city: City, kind: BuildingKind, cx: number, cy: number, founding = false): { x: number; y: number } | null {
   const size = CATALOG[kind].size;
   const bx = cx - Math.floor((size - 1) / 2);
   const by = cy - Math.floor((size - 1) / 2);
@@ -86,7 +96,7 @@ export function easyPlace(city: City, kind: BuildingKind, cx: number, cy: number
     }
   }
   for (const [dx, dy] of offsets) {
-    if (checkBuild(city, Number.MAX_SAFE_INTEGER, kind, bx + dx, by + dy).ok) return { x: bx + dx, y: by + dy };
+    if (checkBuild(city, Number.MAX_SAFE_INTEGER, kind, bx + dx, by + dy, founding).ok) return { x: bx + dx, y: by + dy };
   }
   return null;
 }
@@ -199,7 +209,10 @@ export function apply(city: City, credits: number, cmd: Command): Effects | null
       return { spent: c.cost, demolished: null };
     }
     case 'survey':
-      // Handled by the world (it is about the star system, not the city).
+    case 'sell':
+    case 'launch':
+    case 'supply':
+      // Handled by the world: they are not about one city's streets.
       return null;
     case 'clear': {
       const c = checkClear(city, cmd.x, cmd.y);

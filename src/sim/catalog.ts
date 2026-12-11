@@ -28,7 +28,12 @@ export type BuildingKind =
   | 'lifeworks'
   | 'atmoworks'
   | 'ftlworks'
-  | 'telescope';
+  | 'telescope'
+  | 'spaceport'
+  | 'shipyard'
+  | 'dome'
+  | 'pad'
+  | 'processor';
 
 export type Category = 'housing' | 'work' | 'services' | 'utilities' | 'parks' | 'extraction' | 'industry' | 'advanced' | 'space';
 
@@ -112,6 +117,12 @@ export interface BuildingType {
   smoky?: boolean;
   /** Hired before ordinary work, like industry (the colony needs it). */
   priority?: boolean;
+  /** Can only be built once the city has one of these. */
+  requires?: BuildingKind;
+  /** Sealed housing: the only kind allowed where the air isn't breathable. */
+  sealed?: boolean;
+  /** Its homes bring their own power and water (sealed habitats do). */
+  selfSufficient?: boolean;
 }
 
 const T = (t: Omit<BuildingType, 'open' | 'buildable'> & Partial<Pick<BuildingType, 'open' | 'buildable'>>): BuildingType => ({
@@ -165,6 +176,11 @@ export const CATALOG: Record<BuildingKind, BuildingType> = {
   moduleworks: I('moduleworks', 'Habitat module works', 'advanced', 2, 3, 2, 12000, 100, 600, { input: { alloys: 3, electronics: 1 }, output: { modules: 1 }, ticks: 600 }),
   lifeworks: I('lifeworks', 'Life support works', 'advanced', 2, 3, 2, 12000, 100, 600, { input: { electronics: 2, water: 3, rations: 2 }, output: { lifesupport: 1 }, ticks: 600 }),
   atmoworks: I('atmoworks', 'Atmosphere works', 'advanced', 2, 3, 3, 15000, 120, 700, { input: { alloys: 4, electronics: 2, fuel: 2 }, output: { atmoproc: 1 }, ticks: 900 }, { smoky: true }),
+  spaceport: T({ kind: 'spaceport', label: 'Spaceport', category: 'space', size: 3, floors: 2, residents: 0, jobs: 1, cost: 15000, upkeep: 120, buildTicks: 700, priority: true, depot: true }),
+  shipyard: T({ kind: 'shipyard', label: 'Shipyard', category: 'space', size: 3, floors: 3, residents: 0, jobs: 1, cost: 20000, upkeep: 150, buildTicks: 900, priority: true, requires: 'spaceport', smoky: true }),
+  dome: T({ kind: 'dome', label: 'Habitat dome', category: 'housing', size: 2, floors: 1, residents: 3, jobs: 0, cost: 2500, upkeep: 25, buildTicks: 300, sealed: true, selfSufficient: true }),
+  pad: T({ kind: 'pad', label: 'Landing pad', category: 'space', size: 2, floors: 1, residents: 0, jobs: 2, cost: 0, upkeep: 0, buildTicks: 1, buildable: false, depot: true }),
+  processor: T({ kind: 'processor', label: 'Atmosphere processor', category: 'space', size: 1, floors: 5, residents: 0, jobs: 1, cost: 0, upkeep: 0, buildTicks: 1, buildable: false, smoky: true }),
   telescope: T({ kind: 'telescope', label: 'Survey telescope', category: 'space', size: 2, floors: 2, residents: 0, jobs: 2, cost: 6000, upkeep: 60, buildTicks: 400, priority: true }),
   ftlworks: I('ftlworks', 'FTL works', 'advanced', 2, 4, 3, 25000, 200, 900, { input: { alloys: 4, electronics: 4, rare: 3 }, output: { ftlcore: 1 }, ticks: 1200 }),
 };
@@ -187,6 +203,22 @@ export const CATEGORY_LABEL: Record<Category, string> = {
   industry: 'Industry',
   advanced: 'Advanced',
   space: 'Space',
+};
+
+/** What the spaceport pays per unit of each good. */
+export const PRICE: Record<Good, number> = {
+  ore: 8,
+  water: 5,
+  crops: 8,
+  rare: 40,
+  alloys: 45,
+  fuel: 35,
+  rations: 20,
+  electronics: 150,
+  modules: 900,
+  lifesupport: 900,
+  atmoproc: 1800,
+  ftlcore: 5000,
 };
 
 /** Water pumps beside open water draw this many times as much. */

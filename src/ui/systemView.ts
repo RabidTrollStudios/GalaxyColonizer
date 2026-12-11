@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Rng, hash } from '../sim/rng';
 import type { Body, StarSystem } from '../sim/system';
+import type { Ship } from '../sim/colony';
 import { paintBody } from './art';
 import { EXIT_FILL, JUMP_FILL, MARGIN } from './framing';
 
@@ -46,9 +47,15 @@ export class SystemView {
   private target = new THREE.Vector3();
   private labels: HTMLElement;
   private known: (id: number) => boolean = () => true;
+  /** Worlds you can zoom down into: home, and any colony. */
+  landable: (id: number) => boolean = (id) => this.sys.bodies[id].home;
+  private shipMeshes: THREE.Mesh[] = [];
+  private seed: number;
+  private painted = new Map<number, number>();
 
   constructor(sys: StarSystem, seed: number, homeSurface: THREE.Texture, labels: HTMLElement) {
     this.sys = sys;
+    this.seed = seed;
     this.labels = labels;
     this.focus = -1;
     this.scene.background = new THREE.Color(0x02030a);
@@ -208,16 +215,16 @@ export class SystemView {
     return span / Math.min(this.width, this.height);
   }
 
-  /** True when the home world is framed for the jump down to it. */
+  /** True when a world you can go down to (home or a colony) is framed for the jump. */
   wantsJump(): boolean {
-    if (this.focus < 0 || !this.sys.bodies[this.focus].home) return false;
+    if (this.focus < 0 || !this.landable(this.focus)) return false;
     const f = this.fill();
     return f >= JUMP_FILL && f <= 1 - 2 * MARGIN;
   }
 
-  /** Arriving from the planet view: circle home at the exit framing. */
-  arriveFromPlanet(): void {
-    this.focus = this.sys.home;
+  /** Arriving from below: circle a world (home by default) at the exit framing. */
+  arriveFromPlanet(id = this.sys.home): void {
+    this.focus = id;
     const r = this.drawn[this.focus].radius;
     const tan = Math.tan((FOV * DEG) / 2);
     const shorter = Math.min(this.width, this.height);
@@ -251,6 +258,51 @@ export class SystemView {
   bodyOnScreen(id: number): { x: number; y: number } {
     const s = this.drawn[id].group.position.clone().project(this.camera);
     return { x: ((s.x + 1) / 2) * this.width, y: ((1 - s.y) / 2) * this.height };
+  }
+
+  /** Ships in flight: a colony ship (white) or supply ship (amber) on its way between worlds. */
+  drawShips(ships: readonly Ship[], tickFloat: number): void {
+    while (this.shipMeshes.length < ships.length) {
+      const m = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.7, 10), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+      this.scene.add(m);
+      this.shipMeshes.push(m);
+    }
+    this.shipMeshes.forEach((m, i) => {
+      const ship = ships[i];
+      m.visible = !!ship;
+      if (!ship) return;
+      const from = this.positionOf(this.sys.bodies[this.sys.home], tickFloat);
+      const to = this.positionOf(this.sys.bodies[ship.to], tickFloat);
+      const f = Math.max(0, Math.min(1, (tickFloat - ship.depart) / (ship.arrive - ship.depart)));
+      const p = from.clone().lerp(to, f);
+      // Arc up out of the orbital plane and back down.
+      p.y += Math.sin(f * Math.PI) * Math.max(2, from.distanceTo(to) * 0.15);
+      m.position.copy(p);
+      // Drawn at a size you can see from wherever the camera is.
+      m.scale.setScalar(Math.max(1, this.camera.position.distanceTo(p) / 25));
+      m.lookAt(to);
+      m.rotateX(Math.PI / 2);
+      (m.material as THREE.MeshBasicMaterial).color.setHex(ship.kind === 'colony' ? 0xffffff : 0xffb34d);
+    });
+  }
+
+  /** Repaints a world being terraformed, greener as it goes (in steps of 10%). */
+  paintTerraform(id: number, percent: number): void {
+    const step = Math.floor(percent / 10);
+    if (this.painted.get(id) === step) return;
+    this.painted.set(id, step);
+    const d = this.drawn[id];
+    const mat = d.mesh.material as THREE.MeshStandardMaterial;
+    mat.map?.dispose();
+    const tex = new THREE.CanvasTexture(paintBody(d.body, this.seed, 256, step / 10));
+    tex.colorSpace = THREE.SRGBColorSpace;
+    mat.map = tex;
+    mat.needsUpdate = true;
+  }
+
+  /** Marks colonised worlds' labels. */
+  markColonies(ids: ReadonlySet<number>): void {
+    for (const d of this.drawn) d.label.classList.toggle('colony', ids.has(d.body.id));
   }
 
   setVisible(on: boolean): void {

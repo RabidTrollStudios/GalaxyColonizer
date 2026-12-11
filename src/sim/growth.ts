@@ -1,7 +1,7 @@
 import { CATALOG, ROAD_UPKEEP, TAX_RESIDENT, TAX_WORKER } from './catalog';
 import { Ground, isFinished, newCitizen, type Building } from './city';
 import { Where, DAY_TICKS } from './traffic';
-import type { World } from './world';
+import type { Settlement, World } from './world';
 
 // The city living on its own: sites rise, people move into empty homes when
 // there is work for them, the jobless find jobs, and the treasury collects
@@ -14,6 +14,8 @@ const HIRES_PER_CHECK = 4;
 export const HOUR_TICKS = DAY_TICKS / 24;
 /** Nobody moves to a city whose average mood is below this. */
 export const MOVE_IN_MOOD = 50;
+/** A colony grows by one every this many ticks while its people are happy and there is room. */
+const BIRTH_EVERY = 200;
 
 export interface Budget {
   /** Per game day. */
@@ -27,8 +29,8 @@ export interface Budget {
   mood: number;
 }
 
-export function budget(world: World): Budget {
-  const city = world.city;
+export function budget(world: World, s: Settlement = world.settlements[0]): Budget {
+  const city = s.city;
   let population = 0;
   let employed = 0;
   for (const c of city.citizens) {
@@ -46,12 +48,12 @@ export function budget(world: World): Budget {
   for (let i = 0; i < city.ground.length; i++) if (city.ground[i] === Ground.Road) upkeep += ROAD_UPKEEP;
   // A happy city pays more: taxes run from half (mood 0) to full (mood 100).
   const gross = population * TAX_RESIDENT + employed * TAX_WORKER;
-  const income = Math.floor((gross * (50 + Math.floor(world.mood / 2))) / 100);
-  return { income, upkeep, net: income - upkeep, population, employed, jobs, mood: world.mood };
+  const income = Math.floor((gross * (50 + Math.floor(s.mood / 2))) / 100);
+  return { income, upkeep, net: income - upkeep, population, employed, jobs, mood: s.mood };
 }
 
-export function stepGrowth(world: World): void {
-  const city = world.city;
+export function stepGrowth(world: World, s: Settlement = world.settlements[0]): void {
+  const city = s.city;
 
   // Construction.
   for (const b of city.buildings) {
@@ -62,10 +64,10 @@ export function stepGrowth(world: World): void {
 
   // The treasury, settled every hour (whole credits, with the remainder carried).
   if (world.tick % HOUR_TICKS === 0) {
-    world.carry += budget(world).net;
-    const whole = Math.trunc(world.carry / 24);
+    s.carry += budget(world, s).net;
+    const whole = Math.trunc(s.carry / 24);
     world.credits += whole;
-    world.carry -= whole * 24;
+    s.carry -= whole * 24;
   }
 
   if (world.tick % GROWTH_EVERY !== 0) return;
@@ -81,14 +83,16 @@ export function stepGrowth(world: World): void {
 
   // Newcomers come to a city people are happy in, while there is work (or nearly everyone has a job).
   for (let k = 0; k < MIGRANTS_PER_CHECK; k++) {
-    if (world.mood < MOVE_IN_MOOD) break;
+    if (s.mood < MOVE_IN_MOOD) break;
+    // Nobody migrates to a colony: it grows by births, slowly, while people are happy.
+    if (s.colony && (world.tick % BIRTH_EVERY !== 0 || s.mood < 60)) break;
     if (!(openJobs > unemployed || unemployed * 10 < population)) break;
-    const home = roomiestHome(world, city.buildings);
+    const home = roomiestHome(s, city.buildings);
     if (!home) break;
     const c = newCitizen(world.rng, city.citizens.length, home.id, -1);
     city.citizens.push(c);
     city.occupants[home.id]++;
-    world.traffic.addCitizen(c);
+    s.traffic.addCitizen(c);
     unemployed++;
     population++;
   }
@@ -111,7 +115,7 @@ export function stepGrowth(world: World): void {
     openJobs--;
     hires++;
   }
-  if (unemployed - hires <= 0) poach(world);
+  if (unemployed - hires <= 0) poach(world, s);
 }
 
 /** Ordinary workplaces industry may hire away from. */
@@ -122,8 +126,8 @@ const POACH_PER_CHECK = 2;
  * With nobody out of work, industry hires people away from ordinary jobs
  * (shops, offices, factories): only people at home, so nobody leaves mid-shift.
  */
-function poach(world: World): void {
-  const city = world.city;
+function poach(_world: World, s: Settlement): void {
+  const city = s.city;
   for (let k = 0; k < POACH_PER_CHECK; k++) {
     let target: Building | null = null;
     for (const b of city.buildings) {
@@ -131,7 +135,7 @@ function poach(world: World): void {
       if (!target || b.jobs - city.staff[b.id] > target.jobs - city.staff[target.id]) target = b;
     }
     if (!target) return;
-    const c = city.citizens.find((x) => !x.gone && x.job >= 0 && ORDINARY.has(city.buildings[x.job].kind) && world.traffic.where[x.id] === Where.Home);
+    const c = city.citizens.find((x) => !x.gone && x.job >= 0 && ORDINARY.has(city.buildings[x.job].kind) && s.traffic.where[x.id] === Where.Home);
     if (!c) return;
     city.staff[c.job]--;
     c.job = target.id;
@@ -139,12 +143,12 @@ function poach(world: World): void {
   }
 }
 
-function roomiestHome(world: World, buildings: Building[]): Building | null {
+function roomiestHome(s: Settlement, buildings: Building[]): Building | null {
   let best: Building | null = null;
   let room = 0;
   for (const b of buildings) {
     if (!isFinished(b) || b.residents === 0) continue;
-    const r = b.residents - world.city.occupants[b.id];
+    const r = b.residents - s.city.occupants[b.id];
     if (r > room) {
       room = r;
       best = b;
@@ -154,17 +158,17 @@ function roomiestHome(world: World, buildings: Building[]): Building | null {
 }
 
 /** Moves people out of, or off the payroll of, a demolished building. */
-export function vacate(world: World, b: Building): void {
-  const city = world.city;
+export function vacate(world: World, b: Building, s: Settlement = world.settlements[0]): void {
+  const city = s.city;
   for (const c of city.citizens) {
     if (c.gone) continue;
     if (c.home === b.id) {
       c.gone = true;
       if (c.job >= 0) city.staff[c.job]--;
-      world.traffic.where[c.id] = Where.Gone;
+      s.traffic.where[c.id] = Where.Gone;
     } else if (c.job === b.id) {
       c.job = -1;
-      if (world.traffic.where[c.id] === Where.Work) world.traffic.where[c.id] = Where.Home;
+      if (s.traffic.where[c.id] === Where.Work) s.traffic.where[c.id] = Where.Home;
     }
   }
   city.occupants[b.id] = 0;

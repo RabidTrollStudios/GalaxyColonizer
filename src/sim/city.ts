@@ -110,6 +110,8 @@ export interface City {
   version: number;
   /** Deposits under each tile (see DEPOSIT_CODE), 0 for none. */
   deposit: Uint8Array;
+  /** The air outside isn't breathable: homes must be sealed domes. */
+  sealed: boolean;
 }
 
 export const DIRS: ReadonlyArray<readonly [number, number]> = [
@@ -198,8 +200,8 @@ function yieldFor(city: City, kind: BuildingKind, x: number, y: number): number 
  * Deposits, seeded in patches outside the built-up area, so the player has to
  * reach out to them: ore, a little rare ground, and broad fertile land.
  */
-function placeDeposits(city: City, rng: Rng, cx: number, cy: number): void {
-  const plan: [Deposit, number, number, number][] = [
+export function placeDeposits(city: City, rng: Rng, cx: number, cy: number, plan?: [Deposit, number, number, number][]): void {
+  plan ??= [
     // kind, patches, min radius, max radius
     ['ore', 3, 2, 3],
     ['rare', 2, 1, 1],
@@ -309,6 +311,7 @@ export function generateCity(seed: number, site: CitySite): City {
     radius,
     version: 0,
     deposit: new Uint8Array(n),
+    sealed: false,
   };
 
   // Buildings, from the centre outward.
@@ -475,7 +478,7 @@ function fitLot(city: City, x: number, y: number, size: number): [number, number
 }
 
 /** Removes road tiles that cannot be reached from the centre. */
-function pruneDisconnected(ground: Uint8Array, start: number): void {
+export function pruneDisconnected(ground: Uint8Array, start: number): void {
   const seen = reachableRoads(ground, start);
   for (let i = 0; i < ground.length; i++) if (ground[i] === Ground.Road && !seen[i]) ground[i] = Ground.Grass;
 }

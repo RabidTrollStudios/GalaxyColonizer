@@ -10,28 +10,43 @@ import { emptyStock, stepProduction, type Stock } from './production';
 import { GOODS } from './catalog';
 import { generateSystem, type StarSystem } from './system';
 import { isKnown, stepSurvey } from './survey';
+import { launchColony, sell, sendSupply, stepColony, stepShips, type Colony, type Ship } from './colony';
 
 /** The world opens at 6:30 on day 1, just before the morning rush. */
 export const START_TICK = Math.floor((DAY_TICKS * 390) / 1440);
+
+/**
+ * A city and everything local to it: its streets, its stores, its mood.
+ * Home is the first; every colony is another, with the same structure.
+ */
+export interface Settlement {
+  name: string;
+  /** The world it stands on (index into the star system's bodies). */
+  body: number;
+  city: City;
+  traffic: Traffic;
+  stock: Stock;
+  /** Average mood of its people, 0 to 100 (updated every needs pass). */
+  mood: number;
+  /** Budget remainder in 1/24 credits, carried between hours. */
+  carry: number;
+  /** Colony details; null for home. */
+  colony: Colony | null;
+}
 
 export interface World {
   seed: number;
   tick: number;
   planet: Planet;
   site: CitySite;
-  city: City;
-  traffic: Traffic;
+  /** Home first, then colonies in the order they were founded. */
+  settlements: Settlement[];
   /** The world's own random stream (newcomers' habits and so on). */
   rng: Rng;
+  /** One treasury for the whole civilisation. */
   credits: number;
-  /** Budget remainder in 1/24 credits, carried between hours. */
-  carry: number;
   /** Every command that changed the world, with the tick it happened on. */
   log: Logged[];
-  /** The city's average mood, 0 to 100 (updated every needs pass). */
-  mood: number;
-  /** Goods in the city's stores. */
-  stock: Stock;
   /** The home star system, and survey work done on each of its worlds. */
   system: StarSystem;
   survey: number[];
@@ -39,6 +54,16 @@ export interface World {
   surveyTarget: number;
   /** Surveys finished, in order. */
   discoveries: { body: number; tick: number }[];
+  /** Ships between worlds. */
+  ships: Ship[];
+  /** Colonies founded, in order (index into settlements). */
+  founded: { settlement: number; tick: number }[];
+  /** Home's city, streets, stores and mood (shorthand for settlements[0]). */
+  readonly city: City;
+  readonly traffic: Traffic;
+  readonly stock: Stock;
+  mood: number;
+  carry: number;
 }
 
 export function createWorld(seed: number): World {
@@ -46,32 +71,56 @@ export function createWorld(seed: number): World {
   const site = chooseCitySite(planet);
   const city = generateCity(seed, site);
   const system = generateSystem(seed, planet);
+  const home: Settlement = { name: city.name, body: system.home, city, traffic: new Traffic(city), stock: emptyStock(), mood: 60, carry: 0, colony: null };
   return {
     seed,
     tick: START_TICK,
     planet,
     site,
-    city,
-    traffic: new Traffic(city),
+    settlements: [home],
     rng: new Rng(hash(seed, 20)),
     credits: START_CREDITS,
-    carry: 0,
     log: [],
-    mood: 60,
-    stock: emptyStock(),
     system,
     survey: system.bodies.map(() => 0),
     surveyTarget: -1,
     discoveries: [],
+    ships: [],
+    founded: [],
+    get city() {
+      return this.settlements[0].city;
+    },
+    get traffic() {
+      return this.settlements[0].traffic;
+    },
+    get stock() {
+      return this.settlements[0].stock;
+    },
+    get mood() {
+      return this.settlements[0].mood;
+    },
+    set mood(v: number) {
+      this.settlements[0].mood = v;
+    },
+    get carry() {
+      return this.settlements[0].carry;
+    },
+    set carry(v: number) {
+      this.settlements[0].carry = v;
+    },
   };
 }
 
 export function stepWorld(world: World): void {
-  world.traffic.step(world.tick);
-  stepNeeds(world);
-  stepGrowth(world);
-  stepProduction(world);
+  for (const s of world.settlements) {
+    s.traffic.step(world.tick);
+    stepNeeds(world, s);
+    stepGrowth(world, s);
+    stepProduction(world, s);
+    if (s.colony) stepColony(world, s);
+  }
   stepSurvey(world);
+  stepShips(world);
   world.tick++;
 }
 
@@ -82,19 +131,36 @@ export function advanceTo(world: World, tick: number): void {
 
 /** Carries out a player command now. Returns false (and changes nothing) if it isn't allowed. */
 export function issue(world: World, cmd: Command): boolean {
-  if (cmd.op === 'survey') {
-    const b = world.system.bodies[cmd.body];
-    if (!b || isKnown(world, b.id)) return false;
-    world.surveyTarget = b.id;
-    world.log.push({ ...cmd, t: world.tick });
-    return true;
+  let ok: boolean;
+  switch (cmd.op) {
+    case 'survey': {
+      const b = world.system.bodies[cmd.body];
+      ok = !!b && !isKnown(world, b.id);
+      if (ok) world.surveyTarget = b.id;
+      break;
+    }
+    case 'sell':
+      ok = sell(world, cmd.good, cmd.amount);
+      break;
+    case 'launch':
+      ok = launchColony(world, cmd.body, cmd.mode);
+      break;
+    case 'supply':
+      ok = sendSupply(world, cmd.to, cmd.cargo);
+      break;
+    default: {
+      const s = world.settlements[cmd.at ?? 0];
+      if (!s) return false;
+      const done = apply(s.city, world.credits, cmd);
+      ok = !!done;
+      if (done) {
+        world.credits -= done.spent;
+        if (done.demolished) vacate(world, done.demolished, s);
+      }
+    }
   }
-  const done = apply(world.city, world.credits, cmd);
-  if (!done) return false;
-  world.credits -= done.spent;
-  if (done.demolished) vacate(world, done.demolished);
-  world.log.push({ ...cmd, t: world.tick });
-  return true;
+  if (ok) world.log.push({ ...cmd, t: world.tick } as Logged);
+  return ok;
 }
 
 /** Rebuilds a world from its seed and command log, up to `tick`. */
@@ -111,16 +177,19 @@ export function replay(seed: number, log: readonly Logged[], tick: number): Worl
 
 /** A fingerprint of the whole simulation state, for determinism tests. */
 export function worldHash(world: World): number {
-  let h = hash(world.seed, world.tick, world.credits, world.carry, world.city.version, world.city.citizens.length);
-  for (const v of world.traffic.travellers) h = hash(h, v.citizen, v.pos, v.path[0], v.path[v.path.length - 1]);
-  for (let i = 0; i < world.traffic.where.length; i += 1) h = hash(h, world.traffic.where[i]);
-  for (const b of world.city.buildings) h = hash(h, b.progress, b.gone ? 1 : 0, b.door);
-  for (const c of world.city.citizens) h = hash(h, c.job, c.food, c.rest, c.fun, c.health, c.mood, c.sad);
-  h = hash(h, world.mood);
-  for (const g of GOODS) h = hash(h, world.stock[g]);
-  for (const b of world.city.buildings) h = hash(h, b.work);
-  for (const v of world.traffic.travellers) h = hash(h, v.amount);
-  for (const s of world.survey) h = hash(h, s);
+  let h = hash(world.seed, world.tick, world.credits, world.settlements.length, world.ships.length);
+  for (const s of world.settlements) {
+    const { city, traffic } = s;
+    h = hash(h, s.carry, s.mood, city.version, city.citizens.length);
+    for (const v of traffic.travellers) h = hash(h, v.citizen, v.pos, v.path[0], v.path[v.path.length - 1], v.amount);
+    for (let i = 0; i < traffic.where.length; i += 1) h = hash(h, traffic.where[i]);
+    for (const b of city.buildings) h = hash(h, b.progress, b.gone ? 1 : 0, b.door, b.work);
+    for (const c of city.citizens) h = hash(h, c.job, c.food, c.rest, c.fun, c.health, c.mood, c.sad);
+    for (const g of GOODS) h = hash(h, s.stock[g]);
+    if (s.colony) h = hash(h, s.colony.terraform);
+  }
+  for (const v of world.survey) h = hash(h, v);
   h = hash(h, world.surveyTarget);
+  for (const ship of world.ships) h = hash(h, ship.arrive, ship.to, ship.colonists);
   return h;
 }
