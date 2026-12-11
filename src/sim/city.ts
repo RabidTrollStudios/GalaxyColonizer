@@ -47,8 +47,38 @@ export interface Citizen {
   /** Minute of the day they set off to work, and back home. */
   leave: number;
   back: number;
-  /** Moved away (their home was demolished). */
+  /** Moved away (their home was demolished, or they were unhappy too long). */
   gone: boolean;
+  /** Needs, 0 (desperate) to 1000 (fully met). */
+  food: number;
+  rest: number;
+  fun: number;
+  health: number;
+  /** How happy they are, 0 to 100, and how long they have been miserable (ticks). */
+  mood: number;
+  sad: number;
+}
+
+export type Need = 'food' | 'rest' | 'fun' | 'health';
+export const NEEDS: readonly Need[] = ['food', 'rest', 'fun', 'health'];
+export const NEED_MAX = 1000;
+
+/** What a visit to a place does for someone's needs. */
+export const VISIT: Partial<Record<BuildingKind, Partial<Record<Need, number>>>> = {
+  shop: { food: 650, fun: 150 },
+  park: { fun: 600, rest: 100 },
+  garden: { fun: 450, rest: 100 },
+  clinic: { health: 700 },
+};
+
+/** Applies a visit to `kind` to a citizen's needs. */
+export function satisfy(c: Citizen, kind: BuildingKind): void {
+  const gains = VISIT[kind];
+  if (!gains) return;
+  for (const n of NEEDS) {
+    const g = gains[n];
+    if (g) c[n] = Math.min(NEED_MAX, c[n] + g);
+  }
 }
 
 export interface City {
@@ -228,6 +258,7 @@ export function generateCity(seed: number, site: CitySite): City {
       return d2 > zoneR2(0.35) && !industrial;
     });
     if (special >= 0) kind = specials[special];
+    else if (!industrial && d2 > zoneR2(0.3) && rng.chance(1, 9)) kind = 'park';
     else if (industrial) kind = rng.chance(1, 5) ? 'shop' : 'factory';
     else if (d2 <= zoneR2(0.3)) kind = rng.chance(3, 4) ? 'office' : 'shop';
     else if (d2 <= zoneR2(0.65)) kind = rng.chance(2, 3) ? 'apartments' : rng.chance(1, 2) ? 'shop' : 'office';
@@ -236,7 +267,7 @@ export function generateCity(seed: number, site: CitySite): City {
     let lot = fitLot(city, x, y, CATALOG[kind].size);
     if (!lot) {
       // A big building that doesn't fit becomes a small one of the same zone.
-      kind = d2 > zoneR2(0.65) && !industrial ? 'house' : 'shop';
+      kind = kind === 'park' ? 'garden' : d2 > zoneR2(0.65) && !industrial ? 'house' : 'shop';
       lot = fitLot(city, x, y, 1);
       if (!lot) continue;
     } else if (special >= 0) {
@@ -292,7 +323,10 @@ export function generateCity(seed: number, site: CitySite): City {
 
 /** A citizen with their own daily rhythm: out between 6:00 and 9:30, back between 15:30 and 19:00. */
 export function newCitizen(rng: Rng, id: number, home: number, job: number): Citizen {
-  return { id, home, job, leave: 360 + rng.int(210), back: 930 + rng.int(210), gone: false };
+  const leave = 360 + rng.int(210);
+  const back = 930 + rng.int(210);
+  const need = () => 550 + rng.int(400);
+  return { id, home, job, leave, back, gone: false, food: need(), rest: need(), fun: need(), health: need(), mood: 60, sad: 0 };
 }
 
 /** First road tile next to (x, y) whose distance from the tile set is within `size`. */

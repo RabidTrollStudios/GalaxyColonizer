@@ -12,6 +12,8 @@ const GROWTH_EVERY = 10;
 const MIGRANTS_PER_CHECK = 2;
 const HIRES_PER_CHECK = 4;
 export const HOUR_TICKS = DAY_TICKS / 24;
+/** Nobody moves to a city whose average mood is below this. */
+export const MOVE_IN_MOOD = 50;
 
 export interface Budget {
   /** Per game day. */
@@ -21,6 +23,8 @@ export interface Budget {
   population: number;
   employed: number;
   jobs: number;
+  /** Average mood, 0 to 100. */
+  mood: number;
 }
 
 export function budget(world: World): Budget {
@@ -40,8 +44,10 @@ export function budget(world: World): Budget {
     if (b.progress === 0) jobs += b.jobs;
   }
   for (let i = 0; i < city.ground.length; i++) if (city.ground[i] === Ground.Road) upkeep += ROAD_UPKEEP;
-  const income = population * TAX_RESIDENT + employed * TAX_WORKER;
-  return { income, upkeep, net: income - upkeep, population, employed, jobs };
+  // A happy city pays more: taxes run from half (mood 0) to full (mood 100).
+  const gross = population * TAX_RESIDENT + employed * TAX_WORKER;
+  const income = Math.floor((gross * (50 + Math.floor(world.mood / 2))) / 100);
+  return { income, upkeep, net: income - upkeep, population, employed, jobs, mood: world.mood };
 }
 
 export function stepGrowth(world: World): void {
@@ -73,8 +79,9 @@ export function stepGrowth(world: World): void {
   let openJobs = 0;
   for (const b of city.buildings) if (isFinished(b)) openJobs += b.jobs - city.staff[b.id];
 
-  // Newcomers come while there is work, or while nearly everyone has a job.
+  // Newcomers come to a city people are happy in, while there is work (or nearly everyone has a job).
   for (let k = 0; k < MIGRANTS_PER_CHECK; k++) {
+    if (world.mood < MOVE_IN_MOOD) break;
     if (!(openJobs > unemployed || unemployed * 10 < population)) break;
     const home = roomiestHome(world, city.buildings);
     if (!home) break;

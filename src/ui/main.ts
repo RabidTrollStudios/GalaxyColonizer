@@ -3,6 +3,7 @@ import { advanceTo, createWorld, issue, stepWorld, worldHash, type World } from 
 import { checkBuild, type Command } from '../sim/build';
 import type { BuildingKind } from '../sim/catalog';
 import { budget } from '../sim/growth';
+import { homeMood, homeShortfalls } from '../sim/needs';
 import { BuildTools, renderBuildBar, toolTestId, type Tool } from './tools';
 import { paintCityLights } from './art';
 import { DAY_TICKS, TICKS_PER_SECOND, dayOf } from '../sim/traffic';
@@ -68,6 +69,15 @@ export function start(): void {
     document.body.dataset.tool = tools.tool ? (tools.tool.kind === 'build' ? tools.tool.building : tools.tool.kind) : '';
     if (!tools.tool) el('tooltip').hidden = true;
   });
+  city.moodOf = (b) => homeMood(world.city, b);
+  function setOverlay(on: boolean): void {
+    city.setOverlay(on);
+    el('overlay-happiness').classList.toggle('on', on);
+    el('overlay-happiness').textContent = on ? 'Hide' : 'Show';
+    document.body.dataset.overlay = on ? 'happiness' : '';
+  }
+  el('overlay-happiness').addEventListener('click', () => setOverlay(!city.overlay));
+
   renderBuildBar(el('build-bar'), (t: Tool) => {
     const same = toolTestId(t) === toolTestId(tools.tool);
     tools.setTool(same ? null : t);
@@ -218,7 +228,14 @@ export function start(): void {
       const [x, y] = ndc(e);
       const b = city.buildingAt(x, y);
       const tip = el('tooltip');
-      hovered = b ? describeBuilding(b) : null;
+      hovered = b
+        ? describeBuilding(b, {
+            occupants: world.city.occupants[b.id],
+            staff: world.city.staff[b.id],
+            mood: b.residents ? homeMood(world.city, b) : null,
+            shortOf: b.residents && b.progress === 0 ? homeShortfalls(world.city, b) : [],
+          })
+        : null;
       tip.dataset.state = '';
       tip.hidden = !b;
       if (b) {
@@ -237,6 +254,7 @@ export function start(): void {
       if (!tools.cancel()) leaveCity();
     } else if ((e.key === 'r' || e.key === 'R') && view === 'city') tools.setTool(tools.tool?.kind === 'road' ? null : { kind: 'road' });
     else if ((e.key === 'b' || e.key === 'B') && view === 'city') tools.setTool(tools.tool?.kind === 'clear' ? null : { kind: 'clear' });
+    else if ((e.key === 'h' || e.key === 'H') && view === 'city') setOverlay(!city.overlay);
     else if (view === 'city' && PAN_KEYS[e.key]) {
       const [px, py] = PAN_KEYS[e.key];
       city.pan(px * 60, py * 60);
@@ -307,6 +325,9 @@ export function start(): void {
     net.textContent = `${money.net >= 0 ? '+' : '−'}${Math.abs(money.net).toLocaleString('en-US')}/day`;
     net.dataset.sign = money.net >= 0 ? 'up' : 'down';
     el('stat-credits').dataset.sign = world.credits >= 0 ? 'up' : 'down';
+    const mood = el('stat-mood');
+    mood.textContent = `${money.mood}%`;
+    mood.dataset.sign = money.mood >= 50 ? 'up' : 'down';
     requestAnimationFrame(frame);
   }
 
@@ -337,6 +358,8 @@ export function start(): void {
     issue: (cmd: Command) => issue(world, cmd),
     canBuild: (kind: BuildingKind, x: number, y: number) => checkBuild(world.city, world.credits, kind, x, y).ok,
     setTool: (t: Tool) => tools.setTool(t),
+    setOverlay,
+    mood: () => world.mood,
     /** Screen position (CSS pixels) of a tile's centre in the city view. */
     tileOnScreen: (x: number, y: number) => city.tileOnScreen(x, y),
   };

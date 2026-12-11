@@ -115,6 +115,12 @@ export class CityView {
   private jibs: THREE.InstancedMesh;
   private ghostBox: THREE.Mesh;
   private ghostTiles: THREE.InstancedMesh;
+  /** Colour homes by how happy their residents are (the rest greyed out). */
+  overlay = false;
+  /** Mood of a building's residents (null for none), supplied by the game. */
+  moodOf: (b: Building) => number | null = () => null;
+  private overlayStamp = -1;
+  private roofs: THREE.InstancedMesh | null = null;
   private tilt: { start: number; ms: number } | null = null;
   private fitCache = new Map<string, number>();
 
@@ -217,7 +223,10 @@ export class CityView {
       this.rebuild();
     } else if (this.sites.length) {
       this.drawBuildings();
+    } else if (this.overlay && Math.floor(tickFloat / 20) !== this.overlayStamp) {
+      this.drawBuildings();
     }
+    this.overlayStamp = this.overlay ? Math.floor(tickFloat / 20) : -1;
     this.drawCranes(tickFloat);
   }
 
@@ -230,7 +239,9 @@ export class CityView {
         if (mesh.geometry) mesh.geometry.dispose();
       });
     }
-    this.dynamic.add(this.makeRoofs(), this.makeTrees());
+    this.roofs = this.makeRoofs();
+    this.roofs.visible = !this.overlay;
+    this.dynamic.add(this.roofs, this.makeTrees());
     this.lamps = this.makeLamps();
     this.dynamic.add(this.lamps);
 
@@ -290,6 +301,12 @@ export class CityView {
       );
       mesh.setMatrixAt(i, m);
       if (b.progress > 0) col.setHex(SITE_COLOUR);
+      else if (this.overlay && b.residents > 0) {
+        const mood = this.moodOf(b);
+        if (mood === null) col.setHex(0x8a8f99);
+        // Red below 30 (miserable) through yellow to green at 85 and up.
+        else col.setHSL(Math.max(0, Math.min(1, (mood - 30) / 55)) * 0.34, 0.78, 0.5);
+      } else if (this.overlay && t.category !== 'services' && t.category !== 'utilities' && !t.open) col.setHex(0x5f646d);
       else col.setHex(KIND_COLOUR[b.kind]).multiplyScalar(0.88 + ((hash(this.city.seed, b.id, 1) % 100) / 100) * 0.24);
       mesh.setColorAt(i, col);
       meta[i * 4] = height;
@@ -323,6 +340,13 @@ export class CityView {
     this.masts.count = this.jibs.count = k;
     this.masts.instanceMatrix.needsUpdate = true;
     this.jibs.instanceMatrix.needsUpdate = true;
+  }
+
+  setOverlay(on: boolean): void {
+    this.overlay = on;
+    // Roofs would hide each house's colour.
+    if (this.roofs) this.roofs.visible = !on;
+    this.drawBuildings();
   }
 
   /** A see-through box where a building would go. */
@@ -838,9 +862,24 @@ export class CityView {
   }
 }
 
-export function describeBuilding(b: Building): string {
-  const parts = [KIND_LABEL[b.kind], `${b.floors} floor${b.floors > 1 ? 's' : ''}`];
-  if (b.residents) parts.push(`${b.residents} residents`);
-  if (b.jobs) parts.push(`${b.jobs} jobs`);
-  return parts.join(' · ');
+export interface BuildingReport {
+  occupants: number;
+  staff: number;
+  mood: number | null;
+  shortOf: string[];
+}
+
+export function describeBuilding(b: Building, r?: BuildingReport): string {
+  const t = CATALOG[b.kind];
+  const parts = [KIND_LABEL[b.kind]];
+  if (!t.open) parts.push(`${b.floors} floor${b.floors > 1 ? 's' : ''}`);
+  if (b.progress > 0) {
+    parts.push(`under construction, ${Math.round(100 - (b.progress * 100) / t.buildTicks)}%`);
+    return parts.join(' · ');
+  }
+  if (b.residents) parts.push(r ? `${r.occupants}/${b.residents} residents` : `${b.residents} residents`);
+  if (b.jobs) parts.push(r ? `${r.staff}/${b.jobs} staff` : `${b.jobs} jobs`);
+  let text = parts.join(' · ');
+  if (r && r.mood !== null) text += `\n${r.mood}% happy${r.shortOf.length ? ` · short of ${r.shortOf.join(', ')}` : ''}`;
+  return text;
 }

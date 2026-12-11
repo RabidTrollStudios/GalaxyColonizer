@@ -127,7 +127,7 @@ body {
   bottom: 12px;
   padding: 10px 14px;
   display: grid;
-  grid-template-columns: repeat(5, auto);
+  grid-template-columns: repeat(6, auto);
   gap: 18px;
 }
 
@@ -212,7 +212,8 @@ body[data-view='city'] .planet-only {
   border-radius: 6px;
   padding: 4px 10px;
   font-size: 12px;
-  white-space: nowrap;
+  white-space: pre;
+  line-height: 1.45;
 }
 
 .stats .money em {
@@ -311,4 +312,25 @@ body[data-tool]:not([data-tool='']) #stage canvas {
 
 body[data-view='planet'] #build-bar {
   display: none;
+}
+
+.stats .mood button {
+  margin-top: 2px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  color: var(--dim);
+  font: inherit;
+  font-size: 10px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+.stats .mood button.on {
+  background: var(--accent);
+  color: #02121e;
+}
+
+.stats .mood b[data-sign='up'] {
+  color: #8fe3a0;
 }

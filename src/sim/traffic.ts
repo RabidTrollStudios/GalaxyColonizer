@@ -1,4 +1,4 @@
-import { type City, Ground, isFinished, roadPath, type Citizen } from './city';
+import { type City, Ground, isFinished, roadPath, satisfy, type BuildingKind, type Citizen } from './city';
 import { hash } from './rng';
 
 // Citizens travel the streets: to work in the morning, home in the evening,
@@ -41,6 +41,8 @@ export interface Traveller {
   /** A trip back that starts `stay` ticks after this one arrives. */
   then: Pending | null;
   stay: number;
+  /** The kind of place visited, whose effect on needs applies on arrival. */
+  serves: BuildingKind | null;
 }
 
 interface Pending {
@@ -137,13 +139,14 @@ export class Traffic {
     look: number,
     then: Pending | null = null,
     stay = 0,
+    serves: BuildingKind | null = null,
   ): boolean {
     const b = this.city.buildings;
     if (b[fromBuilding].gone || b[toBuilding].gone) return false;
     const path = this.path(b[fromBuilding].door, b[toBuilding].door);
     if (!path) return false;
     const car = kind === 'truck' || path.length > WALK_MAX_TILES;
-    this.travellers.push({ citizen, kind, path, pos: 0, speed: car ? CAR_SPEED : WALK_SPEED, car, arrive, look, then, stay });
+    this.travellers.push({ citizen, kind, path, pos: 0, speed: car ? CAR_SPEED : WALK_SPEED, car, arrive, look, then, stay, serves });
     if (citizen >= 0) this.where[citizen] = Where.Travel;
     return true;
   }
@@ -164,19 +167,6 @@ export class Traffic {
       if (c.job >= 0 && this.where[id] === Where.Work) this.start(id, c.job, c.home, 'home', Where.Home, hash(id, day, 1));
     }
 
-    // Errands: whoever is home may pop out to a shop, a few at a time in the
-    // day and more in the evening (18:00 to 21:00).
-    const tries = minute >= 1080 && minute < 1260 ? 3 : minute >= 570 && minute < 1080 ? 2 : 0;
-    if (tries && this.shops.length) {
-      for (let k = 0; k < tries; k++) {
-        const id = hash(tick, k, 7) % cits.length;
-        if (this.where[id] !== Where.Home) continue;
-        const shop = this.shops[hash(id, day, 2) % this.shops.length];
-        const back: Pending = { citizen: id, from: shop, to: cits[id].home, kind: 'home', arrive: Where.Home };
-        this.start(id, cits[id].home, shop, 'errand', Where.Out, hash(id, day, 3), back, 60 + (hash(id, day, 4) % 120));
-      }
-    }
-
     // Lunch: office workers walk to a nearby shop and back.
     if (minute >= 720 && minute < 780 && this.downtown.length && this.shops.length) {
       const id = hash(tick, 9) % cits.length;
@@ -185,7 +175,7 @@ export class Traffic {
         const shop = this.nearestShop(c.job);
         if (shop >= 0) {
           const back: Pending = { citizen: id, from: shop, to: c.job, kind: 'lunch', arrive: Where.Work };
-          this.start(id, c.job, shop, 'lunch', Where.Out, hash(id, day, 5), back, 40 + (hash(id, day, 6) % 40));
+          this.start(id, c.job, shop, 'lunch', Where.Out, hash(id, day, 5), back, 40 + (hash(id, day, 6) % 40), 'shop');
         }
       }
     }
@@ -217,6 +207,7 @@ export class Traffic {
         if (c && !c.gone) {
           // Arriving at a workplace they no longer have (it was demolished): home instead.
           this.where[c.id] = v.arrive === Where.Work && c.job < 0 ? Where.Home : v.arrive;
+          if (v.serves) satisfy(c, v.serves);
           if (v.then) this.queue(tick + v.stay, v.then);
           // Back at work after their time to go home (a long lunch): straight home.
           if (this.where[c.id] === Where.Work && minute >= c.back) late.push(c.id);
@@ -229,6 +220,16 @@ export class Traffic {
     for (const id of late) {
       if (!this.start(id, cits[id].job, cits[id].home, 'home', Where.Home, hash(id, day, 9))) this.where[id] = Where.Home;
     }
+  }
+
+  /**
+   * A citizen goes from home to a place, stays a while, and comes home.
+   * Returns false if there is no way there.
+   */
+  visit(citizen: number, home: number, place: number, stay: number, tick = 0): boolean {
+    const day = dayOf(tick);
+    const back: Pending = { citizen, from: place, to: home, kind: 'home', arrive: Where.Home };
+    return this.start(citizen, home, place, 'errand', Where.Out, hash(citizen, place, day), back, stay, this.city.buildings[place].kind);
   }
 
   private queue(tick: number, p: Pending): void {
