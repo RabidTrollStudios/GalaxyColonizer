@@ -5,6 +5,7 @@ import {
   Ground,
   addBuilding,
   buildableTile,
+  depositTiles,
   doorFor,
   inside,
   reachableRoads,
@@ -30,6 +31,8 @@ export interface Check {
   reason: string;
   cost: number;
 }
+
+const DEPOSIT_WORDS = { ore: 'ore', rare: 'rare elements', fertile: 'fertile land' } as const;
 
 const NO: (reason: string) => Check = (reason) => ({ ok: false, reason, cost: 0 });
 
@@ -58,6 +61,7 @@ export function checkBuild(city: City, credits: number, kind: BuildingKind, x: n
       if (!buildableTile(city, tx, ty)) return NO('Something is already here');
     }
   }
+  if (t.deposit && depositTiles(city, x, y, t.size, t.deposit) === 0) return NO(`Must stand on ${DEPOSIT_WORDS[t.deposit]}`);
   const reach = connected(city);
   if (doorFor(city, x, y, t.size, (r) => reach[r] === 1) < 0) return NO('Needs a road beside it');
   if (credits < t.cost) return NO(`Needs ${t.cost.toLocaleString('en-US')} credits`);

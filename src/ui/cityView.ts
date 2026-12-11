@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CITY_SIZE, Ground, type Building, type BuildingKind, type City } from '../sim/city';
-import { CATALOG } from '../sim/catalog';
+import { CATALOG, GOOD_INFO, type Good } from '../sim/catalog';
 import { hash } from '../sim/rng';
 import { STEP, type Traffic } from '../sim/traffic';
 import { KIND_COLOUR, paintCityGround } from './art';
@@ -23,36 +23,15 @@ const MIN_PITCH = 22;
 const MAX_PITCH = 89;
 const VIEW_PITCH = 52;
 
-/** Window style per kind: 0 homes, 1 offices, 2 shops and services, 3 industry. */
-const WINDOW_STYLE: Record<BuildingKind, number> = {
-  house: 0,
-  apartments: 0,
-  office: 1,
-  hall: 1,
-  shop: 2,
-  school: 2,
-  clinic: 2,
-  factory: 3,
-  power: 3,
-  waterworks: 3,
-  garden: 4,
-  park: 4,
-};
-
-const KIND_LABEL: Record<BuildingKind, string> = {
-  house: 'House',
-  apartments: 'Apartments',
-  shop: 'Shop',
-  office: 'Office tower',
-  factory: 'Factory',
-  power: 'Power plant',
-  waterworks: 'Waterworks',
-  hall: 'City Hall',
-  school: 'School',
-  clinic: 'Clinic',
-  garden: 'Garden',
-  park: 'Park',
-};
+/** Window style per kind: 0 homes, 1 offices, 2 shops and services, 3 industry, 4 none. */
+function windowStyle(kind: BuildingKind): number {
+  const t = CATALOG[kind];
+  if (t.open || t.field) return 4;
+  if (t.residents) return 0;
+  if (kind === 'office' || kind === 'hall' || t.category === 'advanced') return 1;
+  if (t.category === 'industry' || t.category === 'extraction' || t.category === 'utilities' || kind === 'factory') return 3;
+  return 2;
+}
 
 const CAR_COLOURS = [0xc0392b, 0x2e86c1, 0xf4d03f, 0xecf0f1, 0x2c3e50, 0x7f8c8d, 0x27ae60, 0xe67e22, 0x8e44ad, 0xbdc3c7];
 const WALKER_COLOURS = [0xe74c3c, 0x3498db, 0xf1c40f, 0x9b59b6, 0x1abc9c, 0xecf0f1, 0x34495e, 0xe67e22];
@@ -247,7 +226,7 @@ export class CityView {
 
     this.chimneys = [];
     for (const b of this.city.buildings) {
-      if ((b.kind === 'factory' || b.kind === 'power') && !b.gone && b.progress === 0) {
+      if ((b.kind === 'factory' || b.kind === 'power' || CATALOG[b.kind].smoky) && !b.gone && b.progress === 0) {
         this.chimneys.push([b.x + b.w * 0.75 - HALF, b.floors * FLOOR_H + 0.9, b.y + b.h * 0.3 - HALF]);
       }
     }
@@ -289,7 +268,7 @@ export class CityView {
       const full = b.floors * FLOOR_H + 0.08;
       const inset = b.w > 1 ? 0.28 : 0.22;
       let height = full;
-      if (b.gone || t.open) height = 0;
+      if (b.gone || t.open || t.field) height = 0;
       else if (b.progress > 0) {
         this.sites.push(i);
         height = Math.max(0.06, full * (1 - b.progress / t.buildTicks));
@@ -310,7 +289,7 @@ export class CityView {
       else col.setHex(KIND_COLOUR[b.kind]).multiplyScalar(0.88 + ((hash(this.city.seed, b.id, 1) % 100) / 100) * 0.24);
       mesh.setColorAt(i, col);
       meta[i * 4] = height;
-      meta[i * 4 + 1] = b.progress > 0 ? 5 : WINDOW_STYLE[b.kind];
+      meta[i * 4 + 1] = b.progress > 0 ? 5 : windowStyle(b.kind);
       meta[i * 4 + 2] = (hash(this.city.seed, b.id) % 1000) / 7;
     }
     mesh.count = n;
@@ -513,7 +492,7 @@ export class CityView {
       const g = this.city.ground[i];
       const [x, z] = tileCentre(i);
       const r = hash(this.city.seed, i, 3);
-      const count = g === Ground.Park ? 1 + (r % 3) : g === Ground.Grass ? (r % 9 === 0 ? 1 : 0) : 0;
+      const count = g === Ground.Park ? 1 + (r % 3) : g === Ground.Grass && !this.city.deposit[i] ? (r % 9 === 0 ? 1 : 0) : 0;
       for (let k = 0; k < count; k++) {
         const h = hash(this.city.seed, i, 4, k);
         spots.push([x + ((h & 255) / 255 - 0.5) * 0.7, z + (((h >>> 8) & 255) / 255 - 0.5) * 0.7, (h >>> 16) & 255]);
@@ -628,10 +607,12 @@ export class CityView {
       q.setFromAxisAngle(up, Math.atan2(-dz, dx));
       if (v.car) {
         if (nc >= MAX_MOVERS) continue;
-        const truck = v.kind === 'truck';
+        const truck = v.kind === 'truck' || v.kind === 'cargo';
         m.compose(new THREE.Vector3(x, 0.02, z), q, new THREE.Vector3(truck ? 0.5 : 0.32, truck ? 0.2 : 0.13, 0.17));
         this.cars.setMatrixAt(nc, m);
-        this.cars.setColorAt(nc, col.setHex(truck ? (v.look % 2 ? 0xf5f5f5 : 0xe08a2a) : CAR_COLOURS[v.look % CAR_COLOURS.length]));
+        // Cargo trucks wear the colour of what they carry.
+        const paint = v.cargo ? GOOD_INFO[v.cargo].colour : truck ? (v.look % 2 ? 0xf5f5f5 : 0xe08a2a) : CAR_COLOURS[v.look % CAR_COLOURS.length];
+        this.cars.setColorAt(nc, col.setHex(paint));
         const hl = truck ? 0.26 : 0.17;
         head.setXYZ(nc, x + dx * hl, 0.1, z + dz * hl);
         tail.setXYZ(nc, x - dx * hl, 0.1, z - dz * hl);
@@ -867,11 +848,14 @@ export interface BuildingReport {
   staff: number;
   mood: number | null;
   shortOf: string[];
+  /** Industry: what one cycle makes, and how far along it is. */
+  makes?: Partial<Record<Good, number>>;
+  progress?: number;
 }
 
 export function describeBuilding(b: Building, r?: BuildingReport): string {
   const t = CATALOG[b.kind];
-  const parts = [KIND_LABEL[b.kind]];
+  const parts = [t.label];
   if (!t.open) parts.push(`${b.floors} floor${b.floors > 1 ? 's' : ''}`);
   if (b.progress > 0) {
     parts.push(`under construction, ${Math.round(100 - (b.progress * 100) / t.buildTicks)}%`);
@@ -881,5 +865,21 @@ export function describeBuilding(b: Building, r?: BuildingReport): string {
   if (b.jobs) parts.push(r ? `${r.staff}/${b.jobs} staff` : `${b.jobs} jobs`);
   let text = parts.join(' · ');
   if (r && r.mood !== null) text += `\n${r.mood}% happy${r.shortOf.length ? ` · short of ${r.shortOf.join(', ')}` : ''}`;
+  if (t.deposit) text += `\n${b.yield} ${t.deposit === 'fertile' ? 'fertile' : t.deposit === 'rare' ? 'rare' : 'ore'} tile${b.yield === 1 ? '' : 's'}`;
+  if (b.kind === 'pump') text += b.yield > 1 ? '\nBeside water: pumps three times as much' : '\nWell: away from water';
+  if (r?.makes) {
+    const made = Object.entries(r.makes)
+      .map(([g, n]) => `${n} ${GOOD_INFO[g as Good].label.toLowerCase()}`)
+      .join(', ');
+    const recipe = t.recipe!;
+    const needs = Object.entries(recipe.input)
+      .map(([g, n]) => `${n} ${GOOD_INFO[g as Good].label.toLowerCase()}`)
+      .join(', ');
+    text += `\nMakes ${made}${needs ? ` from ${needs}` : ''}`;
+    if (b.waiting === 'workers') text += ' · no workers';
+    else if (b.waiting) text += ` · waiting for ${GOOD_INFO[b.waiting].label.toLowerCase()}`;
+    else text += ` · ${r.progress ?? 0}% through`;
+  }
+  if (t.depot) text += '\nDepot: goods delivered here go into store';
   return text;
 }

@@ -2,8 +2,11 @@ import * as THREE from 'three';
 import { advanceTo, createWorld, issue, stepWorld, worldHash, type World } from '../sim/world';
 import { checkBuild, type Command } from '../sim/build';
 import type { BuildingKind } from '../sim/catalog';
+import type { Good } from '../sim/catalog';
 import { budget } from '../sim/growth';
 import { homeMood, homeShortfalls } from '../sim/needs';
+import { flows, outputOf, progressOf } from '../sim/production';
+import { CATALOG, GOODS, GOOD_INFO } from '../sim/catalog';
 import { BuildTools, renderBuildBar, toolTestId, type Tool } from './tools';
 import { paintCityLights } from './art';
 import { DAY_TICKS, TICKS_PER_SECOND, dayOf } from '../sim/traffic';
@@ -142,6 +145,41 @@ export function start(): void {
     if (view === 'planet') planet.flyToCity(performance.now());
   });
 
+  // --- Stores ----------------------------------------------------------------
+  const stockRows = new Map<Good, { amount: HTMLElement; rate: HTMLElement; row: HTMLElement }>();
+  {
+    const host = el('stock-list');
+    let tier = '';
+    for (const g of GOODS) {
+      const info = GOOD_INFO[g];
+      if (info.tier !== tier) {
+        tier = info.tier;
+        const h = document.createElement('h4');
+        h.textContent = tier === 'raw' ? 'Raw' : tier === 'refined' ? 'Refined' : 'Advanced';
+        host.appendChild(h);
+      }
+      const row = document.createElement('div');
+      row.className = 'good';
+      row.dataset.testid = `stock-${g}`;
+      row.innerHTML = `<i style="background:#${info.colour.toString(16).padStart(6, '0')}"></i><span>${info.label}</span><b></b><em></em>`;
+      host.appendChild(row);
+      stockRows.set(g, { amount: row.querySelector('b')!, rate: row.querySelector('em')!, row });
+    }
+  }
+  let stockFrame = 0;
+  function drawStores(): void {
+    if (stockFrame++ % 15) return;
+    const f = flows(world);
+    for (const g of GOODS) {
+      const r = stockRows.get(g)!;
+      r.amount.textContent = world.stock[g].toLocaleString('en-US');
+      const net = f[g].made - f[g].used;
+      r.rate.textContent = f[g].made || f[g].used ? `${net >= 0 ? '+' : '−'}${Math.abs(net)}/day` : '';
+      r.rate.dataset.sign = net >= 0 ? 'up' : 'down';
+      r.row.classList.toggle('none', world.stock[g] === 0 && !f[g].made && !f[g].used);
+    }
+  }
+
   // --- Input ---------------------------------------------------------------
   const canvas = renderer.domElement;
   const ndc = (e: MouseEvent): [number, number] => {
@@ -234,6 +272,8 @@ export function start(): void {
             staff: world.city.staff[b.id],
             mood: b.residents ? homeMood(world.city, b) : null,
             shortOf: b.residents && b.progress === 0 ? homeShortfalls(world.city, b) : [],
+            makes: CATALOG[b.kind].recipe ? outputOf(b) : undefined,
+            progress: progressOf(b),
           })
         : null;
       tip.dataset.state = '';
@@ -314,6 +354,7 @@ export function start(): void {
 
     const minute = Math.floor(((tickFloat % DAY_TICKS) * 1440) / DAY_TICKS);
     el('clock').textContent = `Day ${dayOf(world.tick)} · ${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+    drawStores();
     const c = world.traffic.census();
     const money = budget(world);
     el('stat-population').textContent = money.population.toLocaleString('en-US');
@@ -360,6 +401,7 @@ export function start(): void {
     setTool: (t: Tool) => tools.setTool(t),
     setOverlay,
     mood: () => world.mood,
+    stock: () => ({ ...world.stock }),
     /** Screen position (CSS pixels) of a tile's centre in the city view. */
     tileOnScreen: (x: number, y: number) => city.tileOnScreen(x, y),
   };

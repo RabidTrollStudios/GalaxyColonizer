@@ -60,6 +60,7 @@ test('the build bar shows only in the city', async ({ page }) => {
 test('placing a building: pick it, click near a road, pay, and watch it rise', async ({ page }) => {
   await open(page, '?seed=1&view=city&tick=1100&speed=0');
   await zoomIn(page, 5);
+  await page.getByTestId('cat-housing').click();
   await page.getByTestId('tool-apartments').click();
   await expect(page.getByTestId('tool-apartments')).toHaveClass(/on/);
   const spot = await spotFor(page, 'apartments');

@@ -1,6 +1,6 @@
 import { CATALOG, CATEGORY_LABEL, ROAD_COST, type BuildingKind, type Category } from '../sim/catalog';
 import { checkBuild, checkClear, checkRoad, easyPlace } from '../sim/build';
-import { tileIndex } from '../sim/city';
+import { besideWater, depositTiles, tileIndex } from '../sim/city';
 import { issue, type World } from '../sim/world';
 import type { CityView, GhostState } from './cityView';
 
@@ -70,7 +70,12 @@ export class BuildTools {
         const c = checkBuild(city, money, tool.building, spot.x, spot.y);
         const state: GhostState = c.ok ? 'ok' : 'money';
         this.view.showGhostBuilding(spot.x, spot.y, tool.building, state);
-        return { text: c.ok ? `${t.label} · ${credits(t.cost)}` : c.reason, state };
+        let extra = '';
+        if (t.deposit) {
+          const n = depositTiles(city, spot.x, spot.y, t.size, t.deposit);
+          extra = ` · ${n} ${t.deposit === 'fertile' ? 'fertile' : t.deposit === 'rare' ? 'rare' : 'ore'} tile${n === 1 ? '' : 's'}`;
+        } else if (tool.building === 'pump') extra = besideWater(city, spot.x, spot.y, 1) ? ' · beside water ×3' : ' · well';
+        return { text: c.ok ? `${t.label} · ${credits(t.cost)}${extra}` : c.reason, state };
       }
       case 'road': {
         const from = this.roadStart ?? tile;
@@ -122,7 +127,10 @@ export class BuildTools {
   }
 }
 
-/** The build bar: tools on the left, then each category's buildings. */
+/**
+ * The build bar: Road and Bulldoze, a tab for each category, and the open
+ * category's buildings beneath. One compact bar however many buildings there are.
+ */
 export function renderBuildBar(host: HTMLElement, pick: (tool: Tool) => void): void {
   host.innerHTML = '';
   const button = (label: string, testid: string, sub: string, tool: Tool, title: string) => {
@@ -133,21 +141,15 @@ export function renderBuildBar(host: HTMLElement, pick: (tool: Tool) => void): v
     b.addEventListener('click', () => pick(tool));
     return b;
   };
-  const group = (label: string) => {
-    const g = document.createElement('div');
-    g.className = 'group';
-    const h = document.createElement('h4');
-    h.textContent = label;
-    g.appendChild(h);
-    const row = document.createElement('div');
-    row.className = 'row';
-    g.appendChild(row);
-    host.appendChild(g);
-    return row;
-  };
-  const tools = group('Tools');
-  tools.appendChild(button('Road', 'tool-road', `${ROAD_COST} cr/tile`, { kind: 'road' }, 'Drag from a road to draw a new one (R)'));
-  tools.appendChild(button('Bulldoze', 'tool-clear', 'free', { kind: 'clear' }, 'Demolish a building or remove a road (B)'));
+  const top = document.createElement('div');
+  top.className = 'row tabs';
+  host.appendChild(top);
+  top.appendChild(button('Road', 'tool-road', `${ROAD_COST} cr/tile`, { kind: 'road' }, 'Drag from a road to draw a new one (R)'));
+  top.appendChild(button('Bulldoze', 'tool-clear', 'free', { kind: 'clear' }, 'Demolish a building or remove a road (B)'));
+  const gap = document.createElement('span');
+  gap.className = 'gap';
+  top.appendChild(gap);
+
   const byCategory = new Map<Category, BuildingKind[]>();
   for (const t of Object.values(CATALOG)) {
     if (!t.buildable) continue;
@@ -155,14 +157,31 @@ export function renderBuildBar(host: HTMLElement, pick: (tool: Tool) => void): v
     list.push(t.kind);
     byCategory.set(t.category, list);
   }
+  const shelves = new Map<Category, HTMLElement>();
+  const tabs = new Map<Category, HTMLButtonElement>();
+  const open = (cat: Category) => {
+    for (const [c, shelf] of shelves) shelf.hidden = c !== cat;
+    for (const [c, tab] of tabs) tab.classList.toggle('open', c === cat);
+  };
   for (const [cat, kinds] of byCategory) {
-    const row = group(CATEGORY_LABEL[cat]);
+    const tab = document.createElement('button');
+    tab.className = 'tab';
+    tab.dataset.testid = `cat-${cat}`;
+    tab.textContent = CATEGORY_LABEL[cat];
+    tab.addEventListener('click', () => open(cat));
+    top.appendChild(tab);
+    tabs.set(cat, tab);
+    const shelf = document.createElement('div');
+    shelf.className = 'row shelf';
     for (const k of kinds) {
       const t = CATALOG[k];
       const size = `${t.size}×${t.size}`;
-      row.appendChild(button(t.label, `tool-${k}`, `${t.cost.toLocaleString('en-US')} cr`, { kind: 'build', building: k }, `${t.label}, ${size}. Click near a road to place it.`));
+      shelf.appendChild(button(t.label, `tool-${k}`, `${t.cost.toLocaleString('en-US')} cr`, { kind: 'build', building: k }, `${t.label}, ${size}. Click near a road to place it.`));
     }
+    host.appendChild(shelf);
+    shelves.set(cat, shelf);
   }
+  open('housing');
 }
 
 export function toolTestId(tool: Tool): string | null {

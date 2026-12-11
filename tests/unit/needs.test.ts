@@ -80,14 +80,14 @@ describe('mood', () => {
       }
     }
     const person = w.city.citizens.find((c) => c.home === home.id && !c.gone)!;
-    const before = moodOf(w.city, person);
+    const snapshot = { ...person };
+    const before = moodOf(w.city, snapshot);
     expect(issue(w, { op: 'build', kind: 'power', ...spot! })).toBe(true);
     advanceTo(w, w.tick + 700);
     expect(homeInfo(w.city, home).services.power).toBe(true);
-    // Same needs, now with power: about 8 points happier.
-    const needsNow = { ...person };
-    const after = moodOf(w.city, needsNow);
-    expect(after).toBeGreaterThan(before - 4 + 5);
+    // The same person with the same needs, now with power: 8 points happier.
+    const after = moodOf(w.city, { ...snapshot });
+    expect(after - before).toBeGreaterThanOrEqual(8);
   });
 
   it('a citizen miserable for a whole day moves away', () => {

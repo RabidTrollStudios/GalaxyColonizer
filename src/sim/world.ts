@@ -6,6 +6,8 @@ import { START_CREDITS } from './catalog';
 import { apply, type Command, type Logged } from './build';
 import { stepGrowth, vacate } from './growth';
 import { stepNeeds } from './needs';
+import { emptyStock, stepProduction, type Stock } from './production';
+import { GOODS } from './catalog';
 
 /** The world opens at 6:30 on day 1, just before the morning rush. */
 export const START_TICK = Math.floor((DAY_TICKS * 390) / 1440);
@@ -26,6 +28,8 @@ export interface World {
   log: Logged[];
   /** The city's average mood, 0 to 100 (updated every needs pass). */
   mood: number;
+  /** Goods in the city's stores. */
+  stock: Stock;
 }
 
 export function createWorld(seed: number): World {
@@ -44,6 +48,7 @@ export function createWorld(seed: number): World {
     carry: 0,
     log: [],
     mood: 60,
+    stock: emptyStock(),
   };
 }
 
@@ -51,6 +56,7 @@ export function stepWorld(world: World): void {
   world.traffic.step(world.tick);
   stepNeeds(world);
   stepGrowth(world);
+  stepProduction(world);
   world.tick++;
 }
 
@@ -89,5 +95,8 @@ export function worldHash(world: World): number {
   for (const b of world.city.buildings) h = hash(h, b.progress, b.gone ? 1 : 0, b.door);
   for (const c of world.city.citizens) h = hash(h, c.job, c.food, c.rest, c.fun, c.health, c.mood, c.sad);
   h = hash(h, world.mood);
+  for (const g of GOODS) h = hash(h, world.stock[g]);
+  for (const b of world.city.buildings) h = hash(h, b.work);
+  for (const v of world.traffic.travellers) h = hash(h, v.amount);
   return h;
 }

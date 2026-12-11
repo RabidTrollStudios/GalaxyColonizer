@@ -2,7 +2,7 @@ import { valueNoise } from './noise';
 import { hash, Rng } from './rng';
 import { makeCityName } from './names';
 import type { CitySite } from './planet';
-import { CATALOG, homesIn, jobsIn, type BuildingKind } from './catalog';
+import { CATALOG, SHORE_PUMP, homesIn, jobsIn, type BuildingKind, type Deposit, type Good } from './catalog';
 
 export type { BuildingKind } from './catalog';
 
@@ -18,7 +18,12 @@ export enum Ground {
   Road,
   Park,
   Lot,
+  /** A farm's crops. */
+  Field,
 }
+
+/** Deposit codes in `City.deposit`. */
+export const DEPOSIT_CODE: Record<Deposit, number> = { ore: 1, rare: 2, fertile: 3 };
 
 export interface Building {
   id: number;
@@ -37,6 +42,12 @@ export interface Building {
   progress: number;
   /** Demolished buildings keep their id (ids index other tables) but are gone. */
   gone: boolean;
+  /** Production: progress through the current cycle (0 = not started). */
+  work: number;
+  /** What it is waiting for, if it can't work. */
+  waiting: Good | 'workers' | null;
+  /** Output multiplier: deposit tiles under an extractor, or a pump's shore bonus. */
+  yield: number;
 }
 
 export interface Citizen {
@@ -97,6 +108,8 @@ export interface City {
   radius: number;
   /** Goes up on every change to roads or buildings, so views know to redraw. */
   version: number;
+  /** Deposits under each tile (see DEPOSIT_CODE), 0 for none. */
+  deposit: Uint8Array;
 }
 
 export const DIRS: ReadonlyArray<readonly [number, number]> = [
@@ -135,6 +148,9 @@ export function addBuilding(city: City, kind: BuildingKind, x: number, y: number
     jobs: jobsIn(kind, floors),
     progress,
     gone: false,
+    work: 0,
+    waiting: null,
+    yield: yieldFor(city, kind, x, y),
   };
   city.buildings.push(b);
   city.occupants.push(0);
@@ -142,12 +158,83 @@ export function addBuilding(city: City, kind: BuildingKind, x: number, y: number
   for (let dy = 0; dy < t.size; dy++) {
     for (let dx = 0; dx < t.size; dx++) {
       const i = tileIndex(x + dx, y + dy);
-      city.ground[i] = t.open ? Ground.Park : Ground.Lot;
+      city.ground[i] = t.field ? Ground.Field : t.open ? Ground.Park : Ground.Lot;
       city.owner[i] = id;
     }
   }
   city.version++;
   return b;
+}
+
+/** Tiles of `deposit` under a lot. */
+export function depositTiles(city: City, x: number, y: number, size: number, deposit: Deposit): number {
+  let n = 0;
+  for (let dy = 0; dy < size; dy++) {
+    for (let dx = 0; dx < size; dx++) {
+      if (inside(x + dx, y + dy) && city.deposit[tileIndex(x + dx, y + dy)] === DEPOSIT_CODE[deposit]) n++;
+    }
+  }
+  return n;
+}
+
+/** True if any tile beside a lot is open water. */
+export function besideWater(city: City, x: number, y: number, size: number): boolean {
+  for (let dy = -1; dy <= size; dy++) {
+    for (let dx = -1; dx <= size; dx++) {
+      if (inside(x + dx, y + dy) && city.ground[tileIndex(x + dx, y + dy)] === Ground.Water) return true;
+    }
+  }
+  return false;
+}
+
+function yieldFor(city: City, kind: BuildingKind, x: number, y: number): number {
+  const t = CATALOG[kind];
+  if (t.deposit) return depositTiles(city, x, y, t.size, t.deposit);
+  if (kind === 'pump') return besideWater(city, x, y, t.size) ? SHORE_PUMP : 1;
+  return 1;
+}
+
+/**
+ * Deposits, seeded in patches outside the built-up area, so the player has to
+ * reach out to them: ore, a little rare ground, and broad fertile land.
+ */
+function placeDeposits(city: City, rng: Rng, cx: number, cy: number): void {
+  const plan: [Deposit, number, number, number][] = [
+    // kind, patches, min radius, max radius
+    ['ore', 3, 2, 3],
+    ['rare', 2, 1, 1],
+    ['fertile', 3, 3, 4],
+  ];
+  const near = (city.radius + 4) ** 2;
+  const far = (city.radius + 16) ** 2;
+  for (const [kind, patches, r0, r1] of plan) {
+    for (let p = 0; p < patches; p++) {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const px = 3 + rng.int(CITY_SIZE - 6);
+        const py = 3 + rng.int(CITY_SIZE - 6);
+        const d2 = (px - cx) ** 2 + (py - cy) ** 2;
+        if (d2 < near || d2 > far) continue;
+        const i = tileIndex(px, py);
+        if (city.ground[i] !== Ground.Grass || city.deposit[i]) continue;
+        const r = rng.range(r0, r1);
+        for (let dy = -r - 1; dy <= r + 1; dy++) {
+          for (let dx = -r - 1; dx <= r + 1; dx++) {
+            const x = px + dx;
+            const y = py + dy;
+            // Keep off the outermost tiles: the city view stretches those to the horizon.
+            if (x < 1 || y < 1 || x > CITY_SIZE - 2 || y > CITY_SIZE - 2) continue;
+            const t = tileIndex(x, y);
+            const wobble = (hash(city.seed, x, y, 31) % 3) - 1;
+            if (dx * dx + dy * dy > r * r + wobble * r) continue;
+            if (city.ground[t] !== Ground.Grass && city.ground[t] !== Ground.Sand) continue;
+            if (city.owner[t] >= 0 || city.deposit[t]) continue;
+            city.deposit[t] = DEPOSIT_CODE[kind];
+          }
+        }
+        break;
+      }
+    }
+  }
 }
 
 export function generateCity(seed: number, site: CitySite): City {
@@ -221,6 +308,7 @@ export function generateCity(seed: number, site: CitySite): City {
     centre: tileIndex(cx, cy),
     radius,
     version: 0,
+    deposit: new Uint8Array(n),
   };
 
   // Buildings, from the centre outward.
@@ -302,6 +390,8 @@ export function generateCity(seed: number, site: CitySite): City {
   for (let i = 0; i < n; i++) {
     if (ground[i] === Ground.Grass && within(i % CITY_SIZE, Math.floor(i / CITY_SIZE), -1)) ground[i] = Ground.Park;
   }
+
+  placeDeposits(city, rng, cx, cy);
 
   // Residents and their jobs.
   const slots: number[] = [];

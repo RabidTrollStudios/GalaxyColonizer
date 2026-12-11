@@ -1,4 +1,5 @@
 import { type City, Ground, isFinished, roadPath, satisfy, type BuildingKind, type Citizen } from './city';
+import type { Good } from './catalog';
 import { hash } from './rng';
 
 // Citizens travel the streets: to work in the morning, home in the evening,
@@ -23,7 +24,7 @@ export enum Where {
   Gone,
 }
 
-export type TripKind = 'commute' | 'home' | 'errand' | 'lunch' | 'truck';
+export type TripKind = 'commute' | 'home' | 'errand' | 'lunch' | 'truck' | 'cargo';
 
 export interface Traveller {
   /** Citizen id, or -1 for a truck. */
@@ -43,6 +44,9 @@ export interface Traveller {
   stay: number;
   /** The kind of place visited, whose effect on needs applies on arrival. */
   serves: BuildingKind | null;
+  /** Goods on board a cargo truck, delivered into store on arrival. */
+  cargo: Good | null;
+  amount: number;
 }
 
 interface Pending {
@@ -68,6 +72,8 @@ function tickOfMinute(minute: number): number {
 export class Traffic {
   readonly city: City;
   travellers: Traveller[] = [];
+  /** Cargo that arrived at a depot since the world last collected it. */
+  deliveries: { good: Good; amount: number }[] = [];
   where: Uint8Array;
   private paths = new Map<number, number[] | null>();
   /** Citizens setting off at each tick of the day. */
@@ -145,8 +151,8 @@ export class Traffic {
     if (b[fromBuilding].gone || b[toBuilding].gone) return false;
     const path = this.path(b[fromBuilding].door, b[toBuilding].door);
     if (!path) return false;
-    const car = kind === 'truck' || path.length > WALK_MAX_TILES;
-    this.travellers.push({ citizen, kind, path, pos: 0, speed: car ? CAR_SPEED : WALK_SPEED, car, arrive, look, then, stay, serves });
+    const car = kind === 'truck' || kind === 'cargo' || path.length > WALK_MAX_TILES;
+    this.travellers.push({ citizen, kind, path, pos: 0, speed: car ? CAR_SPEED : WALK_SPEED, car, arrive, look, then, stay, serves, cargo: null, amount: 0 });
     if (citizen >= 0) this.where[citizen] = Where.Travel;
     return true;
   }
@@ -203,6 +209,7 @@ export class Traffic {
     for (const v of this.travellers) {
       v.pos += v.speed;
       if (v.pos >= (v.path.length - 1) * STEP) {
+        if (v.cargo) this.deliveries.push({ good: v.cargo, amount: v.amount });
         const c = v.citizen >= 0 ? cits[v.citizen] : null;
         if (c && !c.gone) {
           // Arriving at a workplace they no longer have (it was demolished): home instead.
@@ -230,6 +237,15 @@ export class Traffic {
     const day = dayOf(tick);
     const back: Pending = { citizen, from: place, to: home, kind: 'home', arrive: Where.Home };
     return this.start(citizen, home, place, 'errand', Where.Out, hash(citizen, place, day), back, stay, this.city.buildings[place].kind);
+  }
+
+  /** A truck carrying goods from one building to another. Returns false if there is no way there. */
+  haul(from: number, to: number, good: Good, amount: number, tick: number): boolean {
+    if (!this.start(-1, from, to, 'cargo', Where.Out, hash(from, to, tick))) return false;
+    const v = this.travellers[this.travellers.length - 1];
+    v.cargo = good;
+    v.amount = amount;
+    return true;
   }
 
   private queue(tick: number, p: Pending): void {

@@ -2,7 +2,7 @@
 // seen from above (by day, and its lights by night). Drawing only: nothing here
 // feeds back into the simulation.
 
-import { CITY_SIZE, Ground, type City, type BuildingKind } from '../sim/city';
+import { CITY_SIZE, DEPOSIT_CODE, Ground, type City, type BuildingKind } from '../sim/city';
 import { MAP_H, MAP_W, type Planet } from '../sim/planet';
 import { hash } from '../sim/rng';
 
@@ -238,6 +238,19 @@ export const KIND_COLOUR: Record<BuildingKind, number> = {
   clinic: 0xf0f0f0,
   garden: 0x4f9a3c,
   park: 0x4f9a3c,
+  mine: 0x7b6a5c,
+  raremine: 0x7a5f8f,
+  farm: 0xb8a24a,
+  pump: 0x5d8fb8,
+  warehouse: 0xa58e6b,
+  smelter: 0x8c7b70,
+  biorefinery: 0x9a9060,
+  foodplant: 0xd6c48f,
+  electronics: 0x7fb7b0,
+  moduleworks: 0xdfe4ea,
+  lifeworks: 0x9fd8e8,
+  atmoworks: 0xa8d8a0,
+  ftlworks: 0xd9a6d0,
 };
 
 const GROUND_COLOUR: Record<Ground, string> = {
@@ -247,6 +260,7 @@ const GROUND_COLOUR: Record<Ground, string> = {
   [Ground.Road]: '#3a3d42',
   [Ground.Park]: '#4f9a3c',
   [Ground.Lot]: '#a9a59c',
+  [Ground.Field]: '#a89a48',
 };
 
 /** City grass leaning toward the planet's own colour there, so the two views agree. */
@@ -294,6 +308,40 @@ export function paintCityGround(city: City, px = 16, mode: 'ground' | 'overlay' 
       }
     }
   }
+  // Deposits show through the grass: rock for ore, glints for rare elements, dark soil for fertile land.
+  for (let y = 0; y < CITY_SIZE; y++) {
+    for (let x = 0; x < CITY_SIZE; x++) {
+      const i = y * CITY_SIZE + x;
+      const d = city.deposit[i];
+      const gr = city.ground[i] as Ground;
+      if (gr === Ground.Field) {
+        // Crop rows.
+        for (let r = 0; r < px; r += Math.max(2, px / 4)) {
+          g.fillStyle = (r / Math.max(2, px / 4)) % 2 ? '#c9b85a' : '#7d8f34';
+          g.fillRect(x * px, y * px + r, px, Math.max(1, px / 8));
+        }
+        continue;
+      }
+      if (!d || (gr !== Ground.Grass && gr !== Ground.Sand && gr !== Ground.Park)) continue;
+      if (d === DEPOSIT_CODE.fertile) {
+        g.fillStyle = 'rgba(70,52,30,0.45)';
+        g.fillRect(x * px, y * px, px, px);
+        g.fillStyle = 'rgba(40,28,14,0.35)';
+        for (let r = 1; r < px; r += Math.max(2, px / 4)) g.fillRect(x * px, y * px + r, px, 1);
+      } else {
+        const ore = d === DEPOSIT_CODE.ore;
+        g.fillStyle = ore ? 'rgba(110,98,90,0.55)' : 'rgba(80,60,100,0.45)';
+        g.fillRect(x * px, y * px, px, px);
+        for (let k = 0; k < 5; k++) {
+          const h = hash(city.seed, x, y, 40 + k);
+          g.fillStyle = ore ? (k % 2 ? '#5d524b' : '#8d8178') : k % 2 ? '#c58cff' : '#7d4fb0';
+          const s = Math.max(2, px / (ore ? 4 : 6));
+          g.fillRect(x * px + ((h >>> 3) % (px - s)), y * px + ((h >>> 9) % (px - s)), s, s);
+        }
+      }
+    }
+  }
+
   // Pavement edges and lane markings.
   for (let y = 0; y < CITY_SIZE; y++) {
     for (let x = 0; x < CITY_SIZE; x++) {

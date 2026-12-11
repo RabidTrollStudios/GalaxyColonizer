@@ -98,16 +98,44 @@ export function stepGrowth(world: World): void {
   for (const c of city.citizens) {
     if (hires >= HIRES_PER_CHECK || openJobs <= 0) break;
     if (c.gone || c.job >= 0) continue;
+    // Industry hires first (it is what the colony needs); then whoever has most openings.
     let best: Building | null = null;
+    const ranks = (b: Building) => (CATALOG[b.kind].recipe || CATALOG[b.kind].depot ? 1 : 0);
     for (const b of city.buildings) {
       if (!isFinished(b) || b.jobs <= city.staff[b.id]) continue;
-      if (!best || b.jobs - city.staff[b.id] > best.jobs - city.staff[best.id]) best = b;
+      if (!best || ranks(b) > ranks(best) || (ranks(b) === ranks(best) && b.jobs - city.staff[b.id] > best.jobs - city.staff[best.id])) best = b;
     }
     if (!best) break;
     c.job = best.id;
     city.staff[best.id]++;
     openJobs--;
     hires++;
+  }
+  if (unemployed - hires <= 0) poach(world);
+}
+
+/** Ordinary workplaces industry may hire away from. */
+const ORDINARY = new Set(['shop', 'office', 'factory']);
+const POACH_PER_CHECK = 2;
+
+/**
+ * With nobody out of work, industry hires people away from ordinary jobs
+ * (shops, offices, factories): only people at home, so nobody leaves mid-shift.
+ */
+function poach(world: World): void {
+  const city = world.city;
+  for (let k = 0; k < POACH_PER_CHECK; k++) {
+    let target: Building | null = null;
+    for (const b of city.buildings) {
+      if (!isFinished(b) || !CATALOG[b.kind].recipe || b.jobs <= city.staff[b.id]) continue;
+      if (!target || b.jobs - city.staff[b.id] > target.jobs - city.staff[target.id]) target = b;
+    }
+    if (!target) return;
+    const c = city.citizens.find((x) => !x.gone && x.job >= 0 && ORDINARY.has(city.buildings[x.job].kind) && world.traffic.where[x.id] === Where.Home);
+    if (!c) return;
+    city.staff[c.job]--;
+    c.job = target.id;
+    city.staff[target.id]++;
   }
 }
 
